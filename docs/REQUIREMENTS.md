@@ -410,6 +410,7 @@ Criterios de aceptación:
 | UC-PAY-06 | Registrar reembolso manual | Staff (`payments.manage`) | BR-PAY-11, ADR-0051 |
 | UC-PAY-07 | Reintentar reembolso fallido | Staff (`payments.manage`) | ADR-0051 |
 | UC-PAY-08 | Consultar y cambiar si el pago manual está habilitado | Staff (`orders.read` para consultar; `payments.configure`, solo el superadministrador, para cambiar) | BR-PAY-09, BR-USR-21, ADR-0162 |
+| UC-PAY-09 | Registrar un abono de una venta de mostrador | Staff (`payments.manage`) | BR-PAY-15, BR-PAY-16, ADR-0174 |
 | UC-PAY-04 | Procesar webhook de PayPal | Proveedor de pago | BR-PAY-05, BR-PAY-06; no habilitado (ADR-0040) |
 | UC-PAY-05 | Conciliar pagos | Sistema (job cada 5 minutos) | ADR-0014, ADR-0029 |
 
@@ -417,6 +418,7 @@ Criterios de aceptación:
 
 - **UC-PAY-01:** el monto se toma de la orden; exige `Idempotency-Key` con el mismo comportamiento que UC-ORD-02 (ADR-0063); devuelve una "acción requerida" genérica. Con el método manual, la acción requerida indica pago en tienda con el código público y el total (ADR-0055).
 - **UC-PAY-02:** disponible solo con el pago manual habilitado (UC-PAY-08); produce `PaymentCaptured` y sigue el mismo flujo que un pago de proveedor; se audita. Solo sobre órdenes en PendingPayment o Expired; en cualquier otro estado se rechaza (ADR-0055); guarda el comprobante, quién lo registró y, opcional, cómo se cobró: efectivo, terminal o transferencia (ADR-0161). La nota del staff se guarda con el pago y se muestra con él (ADR-0163).
+- **UC-PAY-09 (ADR-0174):** solo con el pago manual habilitado y sobre una venta de mostrador en PendingPayment; exige `Idempotency-Key`; el monto va de un centavo al saldo; el pago sigue pendiente hasta que los abonos suman el total, y el que lo completa produce `PaymentCaptured`; la venta con abonos no vence; cada abono se audita y cuenta en el corte del día en que entró; al cancelar la venta, el staff con `payments.manage` elige devolver o conservar lo abonado.
 - **UC-PAY-04:** firma inválida se rechaza; un evento repetido no produce efectos; un evento tardío no revierte un estado posterior.
 - **UC-PAY-03 / 06 / 07:** el reembolso es por el total capturado; al confirmarse (webhook, conciliación o registro manual) la orden pasa a Refunded y el Payment a Refunded; si falla, la orden permanece en Cancelled y el staff puede reintentarlo; el registro manual solo está disponible con el pago manual habilitado y se audita; no existen reembolsos sin cancelación. El stock se reintegra aparte, con UC-INV-09 (ADR-0142). La nota del reembolso manual se guarda con él y se muestra con el pago (ADR-0163).
 - **UC-PAY-05:** reejecuta la confirmación de pagos capturados cuya orden sigue en PendingPayment con más de 10 minutos.
@@ -506,6 +508,7 @@ Desde la versión 1.6 (ADR-0165, T-189). Una orden de trabajo es la nota de serv
 | UC-WRK-04 | Cambiar el estado de una orden de trabajo | Staff (`work-orders.manage`) | BR-WRK-03, 05, ADR-0165, ADR-0166 |
 | UC-WRK-05 | Ligar ventas de mostrador a una orden de trabajo | Staff (`work-orders.manage`) | BR-WRK-06, 07, ADR-0161, ADR-0165, ADR-0167 |
 | UC-WRK-06 | Consultar los datos para imprimir la nota de servicio | Staff (`work-orders.read`) | ADR-0163, ADR-0165, ADR-0167 |
+| UC-WRK-07 | Cobrar lo que debe una orden de trabajo al entregarla | Staff (`work-orders.manage` y `payments.manage`) | BR-WRK-09, 10, ADR-0174 |
 
 Criterios de aceptación:
 
@@ -516,6 +519,7 @@ Criterios de aceptación:
 - **UC-WRK-01 a 04 (implementación, ADR-0166):** el alta exige `Idempotency-Key`, y un doble envío devuelve la misma orden; un almacén inactivo, un cliente que no está activo o un técnico que no es staff activo responden 404; la búsqueda acepta el folio como `OT-000123`, `ot-123` o `123`, y el teléfono con espacios o guiones; una versión vieja responde 409 `version-conflict`, y un estado que no está adelante o una orden cerrada, 409 `invalid-state-transition`.
 - **UC-WRK-05:** liga una o varias ventas de mostrador y muestra si están pagadas; entregar no exige pago.
 - **UC-WRK-06:** da los datos de la orden de trabajo y de la tienda, con las condiciones de `WORK_ORDER_FOOTER`; el cliente imprime la nota con su línea de firma.
+- **UC-WRK-07 (ADR-0174):** registra el pago en tienda de todas las ventas ligadas que esperan su pago, todas o ninguna, con la versión de la orden de trabajo; el backoffice entrega después las ventas y la orden de trabajo.
 - **UC-WRK-05 y 06 (implementación, ADR-0167):** ligar y desligar llevan la versión de la orden de trabajo y solo se permiten mientras está abierta; una venta que no es de la tienda física, o que no existe, responde 404; una vencida, cancelada o reembolsada, 409 `sale-not-linkable`; una ya ligada, a esta o a otra, 409 `duplicate-value`. La orden de trabajo muestra cada venta con su estado al momento, si está pagada, y los totales de lo pagado y de lo que espera su pago. La nota trae la orden de trabajo con sus ventas, los datos del ticket y las condiciones, vacías hasta que el negocio las defina.
 - **Datos personales:** los del cliente se bloquean y se anonimizan con los plazos de las órdenes (ADR-0151), contados desde que se entregó o se canceló.
 - **Datos personales (implementación, ADR-0167, BR-WRK-08):** un job diario bloquea y anonimiza; bloqueada, la orden de trabajo muestra los datos como anonimizados, la búsqueda solo la encuentra por su folio, y los datos se consultan con `work-orders.read-blocked`, con motivo y auditados; anonimizar la cuenta de un cliente anonimiza sus órdenes de trabajo, o responde 409 `active-orders-exist` si tiene una abierta; una orden de trabajo de un cliente sin cuenta se anonimiza sola, con `customers.manage`, una vez cerrada.

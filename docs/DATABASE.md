@@ -590,7 +590,8 @@ Cada hoja de conteo de un almacén (T-166, ADR-0173, BR-INV-19). Migración `202
 | concluded_at | timestamptz(3) | Sí | Cuándo concluyó la orden, desde cuando se cuentan sus plazos de conservación; `NULL` mientras puede cambiar (ADR-0151) |
 | blocked_at | timestamptz(3) | Sí | Bloqueo de los datos personales: ocultos en la API (ADR-0070, ADR-0151) |
 | placed_at | timestamptz(3) | No | — |
-| payment_due_at | timestamptz(3) | No | Copia del `expires_at` de la reserva al colocar la orden: la orden vence entonces si no se paga (BR-ORD-07, ADR-0132) |
+| payment_due_at | timestamptz(3) | No | Copia del `expires_at` de la reserva al colocar la orden: la orden vence entonces si no se paga (BR-ORD-07, ADR-0132). Una venta que se suelta después de apartarla recibe un plazo nuevo (ADR-0174) |
+| held_at | timestamptz(3) | Sí | Desde cuándo una orden de trabajo abierta, o desde T-198 un abono, aparta esta venta de mostrador sin pagar, que no vence mientras tanto; `NULL` sin apartar (ADR-0174) |
 | paid_at, shipped_at, delivered_at, cancelled_at, expired_at, refunded_at | timestamptz(3) | Sí | — |
 | version | integer | No | — |
 | created_at, updated_at | timestamptz(3) | No | — |
@@ -604,7 +605,8 @@ Cada hoja de conteo de un almacén (T-166, ADR-0173, BR-INV-19). Migración `202
   - las fechas las pone la aplicación;
   - la primera entrada de `order_status_history` lleva como actor al cliente, o `NULL` para un invitado.
 - **Implementado en T-180 parte b (ADR-0133):** cada cambio lee la orden con `SELECT … FOR UPDATE` y guarda con `UPDATE … WHERE version = …`, más una entrada de `order_status_history` por cambio de estado, con el staff y el motivo, o `NULL` cuando es el sistema. Un pago tardío cambia `reservation_id` a la reserva nueva.
-- **Implementado en T-230 (ADR-0136):** el job lee hasta 100 órdenes con `status = 'PENDING_PAYMENT' AND payment_due_at <= ahora`, por `payment_due_at` y luego `id`, con el índice `(status, placed_at)`; cada una se vence después con `SELECT … FOR UPDATE`.
+- **Implementado en T-230 (ADR-0136):** el job lee hasta 100 órdenes con `status = 'PENDING_PAYMENT' AND payment_due_at <= ahora`, por `payment_due_at` y luego `id`, con el índice `(status, placed_at)`; cada una se vence después con `SELECT … FOR UPDATE`. Desde T-184, también con `held_at IS NULL` (ADR-0174).
+- **Implementado en T-184 (ADR-0174):** `held_at` llegó con la migración `20261212040000_ordering_held_sales`, sin valor predeterminado; la misma migración aparta las ventas sin pagar de las órdenes de trabajo abiertas. Apartar y soltar bloquean cada venta con `SELECT … FOR UPDATE`, en el orden de sus `id`.
 - **Implementado en T-132 (ADR-0145):**
   - anonimizar bloquea las órdenes del comprador con `SELECT … FOR UPDATE`, ordenadas por `id`: las del cliente sin `anonymized_at`, o las de invitado con ese `contact_email`, con su índice;
   - cada orden queda con `contact_email` en `NULL` y `anonymized_at`, y en `shipping_address` solo estado, municipio, código postal y país, con los demás campos en `null`; suma una versión;
@@ -728,6 +730,7 @@ El cierre de caja de un almacén en un día de la Ciudad de México (UC-ORD-17, 
 | id | uuid | PK |
 | payment_id | uuid | FK → `payments.id` `RESTRICT` |
 | status | enum `payment_status` | Resultado del intento |
+| amount | integer | Centavos que cobró un intento CAPTURED: el total, o un abono (ADR-0174); nulo en los demás. `payment_attempts_amount_check`: mayor que cero en un intento CAPTURED y nulo en los demás |
 | provider_reference | text | — |
 | method | enum `payment_method` (CASH, CARD_TERMINAL, TRANSFER) | Cómo cobró la tienda un pago manual; nulo en los demás intentos, en los anteriores a ADR-0161 y cuando el staff no lo dijo. `payment_attempts_method_check`: solo en un intento CAPTURED |
 | failure_code | text | — |
@@ -736,6 +739,7 @@ El cierre de caja de un almacén en un día de la Ciudad de México (UC-ORD-17, 
 | created_at | timestamptz(3) | Append-only |
 
 - **Implementado en T-187 parte a (ADR-0161):** la migración `20261006160000_payments_in_store_method` crea `payment_method` y agrega `method`, nulo en los intentos existentes, con su restricción.
+- **Implementado en T-198 (ADR-0174):** la migración `20261212050000_payments_partial_payments` agrega `amount`, copia en cada intento CAPTURED anterior el monto de su pago, que entonces se capturaba de una vez, y crea el índice `payment_attempts_created_at_idx` (`created_at`): el corte de caja lee los cobros del día por intento, para contar cada abono el día en que entró. `payments.captured_amount` suma los abonos mientras el pago sigue PENDING, y un pago CANCELLED con abonos conserva lo que cobró.
 - **Implementado en T-197 (ADR-0163):** la migración `20261014130000_payments_notes` agrega `note` aquí y en `refunds`, y copia las notas anteriores desde el motivo de la auditoría (`payments.manual-capture` y `payments.manual-refund`); los registros ya archivados fuera de la base no se copian. La anonimización conserva las notas.
 
 ### 9.3 `refunds`

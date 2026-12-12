@@ -1,6 +1,8 @@
 import { Injectable } from '@nestjs/common';
 import {
+  Clock,
   InvalidStateTransitionError,
+  type Money,
   NotFoundError,
   TransactionManager,
 } from '../../../shared-kernel/index.js';
@@ -34,6 +36,7 @@ export class OrderPaymentRequests {
     private readonly orders: OrderRepository,
     private readonly payments: OrderPayments,
     private readonly transactions: TransactionManager,
+    private readonly clock: Clock,
   ) {}
 
   /**
@@ -91,6 +94,49 @@ export class OrderPaymentRequests {
         note: input.note,
         registeredBy: input.staffId,
       });
+    });
+  }
+
+  /**
+   * Registers a partial payment made in the store for a sale handed over in it (ADR-0174): part of its balance, or
+   * all of it. A sale with partial payments is held, so it no longer expires (BR-ORD-07): it waits for the rest,
+   * or for the staff to cancel it. The one that completes the total marks it paid in the background, like a
+   * capture.
+   *
+   * @throws ManualPaymentsDisabledError, before anything else; NotFoundError; InvalidStateTransitionError unless it
+   *   is an IN_STORE sale in PENDING_PAYMENT with a pending manual payment, or none yet; InvalidValueError for an
+   *   amount that is not above zero; AmountOverBalanceError for one over the balance.
+   */
+  async collectPartially(input: {
+    orderId: OrderId;
+    staffId: StaffId;
+    amount: Money;
+    reference: string;
+    method: PaymentMethod | null;
+    note: string | null;
+  }): Promise<void> {
+    await this.payments.assertManualCaptureEnabled();
+    return this.transactions.run(async () => {
+      const order = await this.orders.lock(input.orderId);
+      if (order === null) throw new NotFoundError('Order', input.orderId);
+      if (
+        order.status !== 'PENDING_PAYMENT' ||
+        order.fulfillment !== 'IN_STORE'
+      ) {
+        throw new InvalidStateTransitionError(
+          order.status,
+          'register a partial payment',
+        );
+      }
+      const captured = await this.payments.collectPartially(order, {
+        amount: input.amount,
+        reference: input.reference,
+        method: input.method,
+        note: input.note,
+        registeredBy: input.staffId,
+      });
+      const now = this.clock.now();
+      if (!captured && order.hold(now)) await this.orders.save(order, now);
     });
   }
 }

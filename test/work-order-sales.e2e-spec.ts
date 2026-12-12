@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
+import { ClsService } from 'nestjs-cls';
 import request from 'supertest';
 import type { App } from 'supertest/types.js';
 import type { AuthenticatedUser } from '../src/platform/auth/authenticated-user.js';
@@ -204,6 +205,27 @@ describe('Work order sales and service note (e2e, T-189 part c)', () => {
       )
       .set(signedInAs(seller));
 
+  const expireDue = async () => {
+    const { OrderExpiry } =
+      await import('../src/modules/ordering/application/order-expiry.use-case.js');
+    return app.get(ClsService).run(() => app.get(OrderExpiry).expireDue());
+  };
+
+  /** Its payment was due a second ago. */
+  const overdue = (orderId: string) =>
+    prisma.order.update({
+      where: { id: orderId },
+      data: { paymentDueAt: new Date(Date.now() - 1_000) },
+    });
+
+  const payAll = (id: string, version: number, as = seller) =>
+    http().post(`${WORK_ORDERS}/${id}/sales/payment`).set(signedInAs(as)).send({
+      reference: 'OT-000123',
+      method: 'CASH',
+      note: 'Entrega',
+      version,
+    });
+
   const read = async (id: string) =>
     (
       await http()
@@ -369,5 +391,157 @@ describe('Work order sales and service note (e2e, T-189 part c)', () => {
       .get(`${WORK_ORDERS}/${newId()}/service-note`)
       .set(signedInAs(staff('work-orders.read')))
       .expect(404);
+  });
+
+  it('keeps the unpaid sales of an open work order from expiring, and lets them expire once unlinked or delivered (ADR-0174)', async () => {
+    const variantId = await service();
+    const kept = await counterSale(variantId);
+    const unlinked = await counterSale(variantId);
+    const delivered = await counterSale(variantId);
+    const open = await workOrder();
+    const closing = await workOrder();
+    await link(open, kept, 1).expect(200);
+    await link(open, unlinked, 2).expect(200);
+    await link(closing, delivered, 1).expect(200);
+    for (const orderId of [kept, unlinked, delivered]) await overdue(orderId);
+
+    expect(await expireDue()).toEqual({ expired: 0, failed: 0 });
+    const { body: shown } = await http()
+      .get(`/v1/admin/orders/${kept}`)
+      .set(signedInAs(seller))
+      .expect(200);
+    expect(shown).toMatchObject({
+      status: 'PENDING_PAYMENT',
+      heldAt: expect.any(String),
+      paymentDueAt: null,
+    });
+    await unlink(open, unlinked, 3).expect(200);
+    await http()
+      .post(`${WORK_ORDERS}/${closing}/status`)
+      .set(signedInAs(seller))
+      .send({ status: 'DELIVERED', version: 2 })
+      .expect(200);
+    // Released, each one waits for a new reservation time before it expires.
+    expect(await expireDue()).toEqual({ expired: 0, failed: 0 });
+    for (const orderId of [unlinked, delivered]) await overdue(orderId);
+    expect(await expireDue()).toEqual({ expired: 2, failed: 0 });
+
+    const orders = await prisma.order.findMany({
+      where: { id: { in: [kept, unlinked, delivered] } },
+      select: { id: true, status: true, heldAt: true },
+    });
+    expect(Object.fromEntries(orders.map((o) => [o.id, o]))).toEqual({
+      [kept]: { id: kept, status: 'PENDING_PAYMENT', heldAt: expect.any(Date) },
+      [unlinked]: { id: unlinked, status: 'EXPIRED', heldAt: null },
+      [delivered]: { id: delivered, status: 'EXPIRED', heldAt: null },
+    });
+  });
+
+  it('collects every sale the work order still owes at once, with one receipt, and audits it (UC-WRK-07, ADR-0174)', async () => {
+    const variantId = await service();
+    const deposit = await counterSale(variantId);
+    const repair = await counterSale(variantId);
+    const parts = await counterSale(variantId, 2);
+    const id = await workOrder();
+    await link(id, deposit, 1).expect(200);
+    await http()
+      .post(`/v1/admin/orders/${deposit}/manual-capture`)
+      .set(signedInAs(cashier))
+      .send({ reference: 'Ticket 00452', method: 'TRANSFER' })
+      .expect(200);
+    await link(id, repair, 2).expect(200);
+    await link(id, parts, 3).expect(200);
+    const both = staff(
+      'work-orders.read',
+      'work-orders.manage',
+      'orders.read',
+      'payments.manage',
+    );
+
+    await payAll(id, 4).expect(403);
+    await payAll(id, 3, both).expect(409);
+    const { body } = await payAll(id, 4, both).expect(200);
+    const { DomainEventDispatcher: Dispatcher } =
+      await import('../src/platform/events/domain-event-dispatcher.js');
+    await app.get<DomainEventDispatcher>(Dispatcher).whenIdle();
+    const again = await payAll(id, 4, both).expect(409);
+
+    expect(body).toMatchObject({ id, version: 4 });
+    expect(await read(id)).toMatchObject({
+      sales: [
+        { orderId: deposit, paid: true },
+        { orderId: repair, status: 'PAID', paid: true },
+        { orderId: parts, status: 'PAID', paid: true },
+      ],
+      paidTotal: mxn(35_000 * 4),
+      unpaidTotal: mxn(0),
+    });
+    const payments = await prisma.payment.findMany({
+      where: { orderId: { in: [repair, parts] } },
+      include: { attempts: { where: { status: 'CAPTURED' } } },
+    });
+    expect(payments).toHaveLength(2);
+    for (const payment of payments) {
+      expect(payment).toMatchObject({
+        status: 'CAPTURED',
+        attempts: [
+          {
+            providerReference: 'OT-000123',
+            method: 'CASH',
+            note: 'Entrega',
+            registeredBy: both.id,
+          },
+        ],
+      });
+    }
+    expect(again.body).toMatchObject({
+      type: '/problems/invalid-state-transition',
+    });
+    expect(
+      await prisma.auditLog.findFirstOrThrow({
+        where: { action: 'work-orders.sales-payment', resourceId: id },
+      }),
+    ).toMatchObject({
+      actorId: both.id,
+      reason: 'Entrega',
+      changes: { paidSales: { from: [], to: [repair, parts] } },
+    });
+  });
+
+  it('collects nothing when one sale can no longer be paid, nor from a delivered work order', async () => {
+    const variantId = await service();
+    const first = await counterSale(variantId);
+    const second = await counterSale(variantId);
+    const id = await workOrder();
+    await link(id, first, 1).expect(200);
+    await link(id, second, 2).expect(200);
+    const both = staff('work-orders.manage', 'payments.manage');
+    // Paid at the same time by someone else, after the work order read it as pending.
+    await prisma.payment.create({
+      data: {
+        id: newId(),
+        orderId: second,
+        orderCode: 'K7M4Q9XA',
+        provider: 'MANUAL',
+        status: 'CAPTURED',
+        amount: 35_000,
+        capturedAmount: 35_000,
+        currency: 'MXN',
+        capturedAt: new Date(),
+      },
+    });
+
+    await payAll(id, 3, both).expect(409);
+    expect(await prisma.payment.count({ where: { orderId: first } })).toBe(0);
+
+    await prisma.payment.deleteMany({ where: { orderId: second } });
+    await http()
+      .post(`${WORK_ORDERS}/${id}/status`)
+      .set(signedInAs(seller))
+      .send({ status: 'DELIVERED', version: 3 })
+      .expect(200);
+    const { body } = await payAll(id, 4, both).expect(409);
+    expect(body).toMatchObject({ currentStatus: 'DELIVERED' });
+    expect(await prisma.payment.count()).toBe(0);
   });
 });

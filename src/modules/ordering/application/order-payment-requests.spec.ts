@@ -20,6 +20,7 @@ import type { OrderPayments, PaymentStart } from './payment-ports.js';
 // Test doubles of the unit tests of the payment requests of an order.
 
 const PLACED = new Date('2026-10-01T12:00:00.000Z');
+const LATER = new Date('2026-10-01T12:05:00.000Z');
 const CODE = 'K7M4Q9XA' as PublicCode;
 const staff = newId<'User'>();
 const customer = newId<'User'>() as CustomerId;
@@ -123,12 +124,18 @@ class InMemoryOrders extends OrderRepository {
     throw new Error('Paying never anonymizes orders');
   }
 
-  save(): Promise<void> {
-    throw new Error('Paying never changes the order itself');
+  save(order: Order): Promise<void> {
+    this.saved.push(order.snapshot);
+    return Promise.resolve();
   }
+
+  readonly saved: Order['snapshot'][] = [];
 }
 
-function setUp(order: Order, options: { enabled?: boolean } = {}) {
+function setUp(
+  order: Order,
+  options: { enabled?: boolean; completes?: boolean } = {},
+) {
   const orders = new InMemoryOrders(order);
   const calls: string[] = [];
   const enabled = options.enabled ?? true;
@@ -155,6 +162,12 @@ function setUp(order: Order, options: { enabled?: boolean } = {}) {
       );
       return Promise.resolve();
     },
+    collectPartially: (payable, input) => {
+      calls.push(
+        `collectPartially ${payable.id} ${input.amount.amount} ${input.reference} ${input.method} ${input.note} ${input.registeredBy}`,
+      );
+      return Promise.resolve(options.completes ?? false);
+    },
     startRefund: () => {
       throw new Error('Not used to pay');
     },
@@ -172,7 +185,9 @@ function setUp(order: Order, options: { enabled?: boolean } = {}) {
     run: <T>(work: () => Promise<T>) => work(),
   } as unknown as TransactionManager;
   return {
-    requests: new OrderPaymentRequests(orders, payments, inline),
+    requests: new OrderPaymentRequests(orders, payments, inline, {
+      now: () => LATER,
+    }),
     orders,
     calls,
   };
@@ -314,6 +329,82 @@ describe('OrderPaymentRequests: a payment made in the store (UC-PAY-02)', () => 
     const { requests, orders } = setUp(order, { enabled: false });
 
     await expect(capture(requests, order.id)).rejects.toThrow(
+      'manual payments are off',
+    );
+    expect(orders.locked).toEqual([]);
+  });
+});
+
+describe('OrderPaymentRequests: a partial payment in the store (ADR-0174)', () => {
+  /** A sale of the store, unpaid unless `status` says otherwise. */
+  const sale = (status: OrderStatus = 'PENDING_PAYMENT') =>
+    Order.restore({ ...saved(status).snapshot, fulfillment: 'IN_STORE' });
+  const collect = (requests: OrderPaymentRequests, orderId: OrderId) =>
+    requests.collectPartially({
+      orderId,
+      staffId: staff,
+      amount: Money.of(5_000, 'MXN'),
+      reference: 'Ticket 00452',
+      method: 'CASH',
+      note: 'Anticipo',
+    });
+
+  it('registers it and holds the sale, so it no longer expires', async () => {
+    const order = sale();
+    const { requests, orders, calls } = setUp(order);
+
+    await collect(requests, order.id);
+
+    expect(calls).toEqual([
+      'assertManualCaptureEnabled',
+      `collectPartially ${order.id} 5000 Ticket 00452 CASH Anticipo ${staff}`,
+    ]);
+    expect(orders.saved.map(({ heldAt }) => heldAt)).toEqual([LATER]);
+  });
+
+  it('leaves the sale to its payment when the partial payment completes it', async () => {
+    const order = sale();
+    const { requests, orders } = setUp(order, { completes: true });
+
+    await collect(requests, order.id);
+
+    expect(orders.saved).toEqual([]);
+  });
+
+  it('does not save a sale that was already held', async () => {
+    const order = sale();
+    order.hold(PLACED);
+    const { requests, orders } = setUp(order);
+
+    await collect(requests, order.id);
+
+    expect(orders.saved).toEqual([]);
+    expect(order.snapshot.heldAt).toEqual(PLACED);
+  });
+
+  it('answers 409 for an order that ships, or a sale that is not waiting for its payment', async () => {
+    for (const order of [
+      saved('PENDING_PAYMENT'),
+      sale('EXPIRED'),
+      sale('PAID'),
+    ]) {
+      const { requests, calls } = setUp(order);
+
+      await expect(collect(requests, order.id)).rejects.toThrow(
+        new InvalidStateTransitionError(
+          order.status,
+          'register a partial payment',
+        ),
+      );
+      expect(calls).toEqual(['assertManualCaptureEnabled']);
+    }
+  });
+
+  it('checks that manual payments are on before reading the order', async () => {
+    const order = sale();
+    const { requests, orders } = setUp(order, { enabled: false });
+
+    await expect(collect(requests, order.id)).rejects.toThrow(
       'manual payments are off',
     );
     expect(orders.locked).toEqual([]);

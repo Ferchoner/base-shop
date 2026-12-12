@@ -26,6 +26,14 @@ export interface OrderRefund {
   readonly completedAt: Date | null;
 }
 
+/** Money a manual payment collected: all of it at once, or one partial payment (ADR-0174). */
+export interface OrderPaymentCollection {
+  readonly amount: Money;
+  readonly method: PaymentMethod | null;
+  readonly reference: string | null;
+  readonly collectedAt: Date;
+}
+
 /** The payment of an order, as the order shows it (API_SPEC.md §8.8 and §8.9). */
 export interface OrderPayment {
   readonly id: string;
@@ -39,6 +47,8 @@ export interface OrderPayment {
   readonly method: PaymentMethod | null;
   /** The note of the staff on a captured manual payment; `null` otherwise, or without one (ADR-0163). */
   readonly note: string | null;
+  /** What it collected, oldest first (ADR-0174). */
+  readonly collections: readonly OrderPaymentCollection[];
   readonly refunds: readonly OrderRefund[];
 }
 
@@ -112,13 +122,38 @@ export abstract class OrderPayments {
   ): Promise<void>;
 
   /**
+   * Registers a partial payment made in the store, part of the balance of the order or all of it (ADR-0174); the
+   * one that completes the total publishes `PaymentCaptured`.
+   *
+   * @returns whether it captured the payment.
+   * @throws InvalidStateTransitionError for a payment that is not a pending manual one; InvalidValueError for an
+   *   amount that is not above zero; AmountOverBalanceError for one over the balance.
+   */
+  abstract collectPartially(
+    order: Order,
+    input: {
+      amount: Money;
+      reference: string;
+      method: PaymentMethod | null;
+      note: string | null;
+      registeredBy: StaffId;
+    },
+  ): Promise<boolean>;
+
+  /**
    * Starts the full refund of the captured payment of a cancelled order (UC-PAY-03); starting it again
    * changes nothing.
    */
   abstract startRefund(orderId: OrderId): Promise<void>;
 
-  /** Cancels the pending payment of an order cancelled before it was paid; nothing else changes. */
-  abstract cancelPending(orderId: OrderId): Promise<void>;
+  /**
+   * Cancels the pending payment of an order cancelled before it was paid. What its partial payments collected is
+   * kept, or, with `refundDeposits`, its refund starts (ADR-0174).
+   */
+  abstract cancelPending(
+    orderId: OrderId,
+    refundDeposits: boolean,
+  ): Promise<void>;
 
   /** The payments of these orders, by order; an order without one is left out. */
   abstract paymentsOf(

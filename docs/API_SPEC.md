@@ -557,11 +557,15 @@ Implementado en T-140 parte c (ADR-0129): variantes de la más antigua a la más
 
 ### 8.9 `AdminOrder`
 
-`Order` más `id`, `orderNumber`, `customerId` (o `null` si es invitado), `channel`, `placedBy`, `warehouseId`, `version`, `anonymizedAt`, `payment` completo (`id`, `amount`, `capturedAmount`, `refundedAmount`, `status`, `method`, cómo cobró la tienda un pago manual (ADR-0161), `note`, la nota del staff al registrarlo (ADR-0163), y `refunds[]`, cada uno con su `note`), `shipment` completo (`id`, `status`, `version`, y `warehouseId`, el almacén del que sale, ADR-0160) y `statusHistory[]` (`fromStatus`, `toStatus`, `actorId`, `reason`, `occurredAt`). Cada línea lleva además su `id`, que nombra el reintegro (ADR-0142). En una orden anonimizada, `contactEmail` es `null` y `shippingAddress` sigue §8.2 (ADR-0145).
+`Order` más `id`, `orderNumber`, `customerId` (o `null` si es invitado), `channel`, `placedBy`, `warehouseId`, `version`, `anonymizedAt`, `payment` completo (`id`, `amount`, `capturedAmount`, `refundedAmount`, `status`, `method`, cómo cobró la tienda un pago manual (ADR-0161), `note`, la nota del staff al registrarlo (ADR-0163), `collections[]` y `refunds[]`, cada uno con su `note`), `shipment` completo (`id`, `status`, `version`, y `warehouseId`, el almacén del que sale, ADR-0160) y `statusHistory[]` (`fromStatus`, `toStatus`, `actorId`, `reason`, `occurredAt`). Cada línea lleva además su `id`, que nombra el reintegro (ADR-0142). En una orden anonimizada, `contactEmail` es `null` y `shippingAddress` sigue §8.2 (ADR-0145).
 
 `channel` dice dónde se colocó la orden (ADR-0161): `ONLINE`, en la tienda en línea desde un carrito, o `STORE`, en la tienda física, donde el staff la colocó a nombre del cliente. En una orden `STORE`, `placedBy` es la cuenta de staff que la colocó y `warehouseId` el almacén que eligió, del único que sale su stock; en una `ONLINE`, los dos son `null`.
 
 `blockedAt` dice cuándo se bloquearon los datos personales de la orden (ADR-0151). Desde entonces, `contactEmail` es `null` y `shippingAddress` sigue §8.2, como en una anonimizada, también en el listado.
+
+`payment.collections[]` (desde T-198, ADR-0174): lo que cobró el pago, del más antiguo al más reciente, cada uno `{ amount, method, reference, collectedAt }`: un cobro por el total, o los abonos y el que lo completó (§16.7). Vacío mientras no se cobra nada. Con abonos, `capturedAmount` es lo abonado mientras el pago sigue PENDING, y `method` y `note` son los del último abono.
+
+`heldAt` (desde T-184, ADR-0174) dice desde cuándo una orden de trabajo abierta, o desde T-198 un abono, aparta esta venta de mostrador sin pagar: no vence mientras tanto, y su `paymentDueAt` es `null`. Es `null` en las demás órdenes, también en el listado. Al soltarla, vuelve a esperar su pago el tiempo de una reserva nueva (§25.8).
 
 `promotion` (ADR-0168), solo en el detalle, como en §8.8, para el ticket.
 
@@ -1520,10 +1524,11 @@ Implementado en T-181 parte b (ADR-0139):
 | POST | `/v1/admin/orders/quote` | `orders.place` | UC-ORD-12 (ADR-0161) |
 | POST | `/v1/admin/orders` | `orders.place` + `Idempotency-Key` | UC-ORD-13 (ADR-0161) |
 | POST | `/v1/admin/orders/{orderId}/hand-over` | `orders.place` | UC-ORD-14 (ADR-0161) |
-| POST | `/v1/admin/orders/{orderId}/cancel` | `orders.manage` (+ `inventory.write` con reintegro) | UC-ORD-07 |
+| POST | `/v1/admin/orders/{orderId}/cancel` | `orders.manage` (+ `inventory.write` con reintegro, + `payments.manage` con abonos) | UC-ORD-07 |
 | POST | `/v1/admin/orders/{orderId}/retry-fulfillment` | `orders.manage` | UC-ORD-08 |
 | POST | `/v1/admin/orders/{orderId}/restocks` | `inventory.write` + `Idempotency-Key` | UC-INV-09 (ADR-0132, ADR-0142) |
 | POST | `/v1/admin/orders/{orderId}/manual-capture` | `payments.manage` | UC-PAY-02 (ADR-0134) |
+| POST | `/v1/admin/orders/{orderId}/partial-payments` | `payments.manage` + `Idempotency-Key` | UC-PAY-09 (ADR-0174) |
 | POST | `/v1/admin/orders/{orderId}/blocked-data` | `orders.read-blocked` | UC-ORD-11 (ADR-0152) |
 | GET | `/v1/admin/store-profile` | `orders.read` | UC-ORD-15 (ADR-0163) |
 | GET | `/v1/admin/cash-closings/summary` | `cash-closings.read` | UC-ORD-16 (ADR-0171) |
@@ -1710,8 +1715,9 @@ Orden: `placedAt` (defecto `-placedAt`), `orderNumber`, `grandTotal`. Response: 
 
 - Request: `{ "reason": "…", "restock": false, "version": 12 }`. `reason` 1–500 caracteres; `restock` opcional, solo en estado PAID y requiere además `inventory.write` (ADR-0052).
 - Desde PENDING_PAYMENT: Cancelled y libera la reserva. Desde PAID o AWAITING_MANUAL_FULFILLMENT: Cancelled e inicia el reembolso total (ADR-0051).
+- Desde T-198 (ADR-0174), una venta en PENDING_PAYMENT con abonos (§16.7) exige `refundDeposits`, y quien lo envía necesita además `payments.manage`: `false`, la tienda conserva lo abonado, el pago queda CANCELLED con su `capturedAmount` y la orden concluye; `true`, se inicia el reembolso de lo abonado y la orden pasa a REFUNDED al registrarlo (§16.5), como una pagada. Sin `refundDeposits`, 400 `validation-error` con `required` en `refundDeposits`; sin abonos se ignora. El campo queda en la auditoría.
 - 200 `AdminOrder`. Auditado.
-- Errores: 409 `invalid-state-transition` (Shipped o posterior, ya cancelada, o con el envío ya despachado, ADR-0140); 403 `forbidden` si pide `restock` sin `inventory.write`; 409 `restock-not-allowed`.
+- Errores: 409 `invalid-state-transition` (Shipped o posterior, ya cancelada, o con el envío ya despachado, ADR-0140); 403 `forbidden` si pide `restock` sin `inventory.write`, o `refundDeposits` sin `payments.manage`; 409 `restock-not-allowed`.
 
 **`POST /v1/admin/orders/{orderId}/restocks`** — `inventory.write`. Reintegro independiente de una orden (UC-INV-09, ADR-0052, ADR-0053). Lo atiende Ordering, que le pasa a Inventory cada línea con lo vendido; Inventory verifica con sus movimientos que no se reintegre de más (P-73, ADR-0132). Exige `Idempotency-Key` (ADR-0142).
 
@@ -1729,6 +1735,8 @@ Orden: `placedAt` (defecto `-placedAt`), `orderNumber`, `grandTotal`. Response: 
 
 **`POST /v1/admin/orders/{orderId}/manual-capture`** — `payments.manage`. Registra el pago en tienda de la orden (UC-PAY-02); ver la sección 16.4 (ADR-0134).
 
+**`POST /v1/admin/orders/{orderId}/partial-payments`** — `payments.manage`. Registra un abono de una venta de mostrador (UC-PAY-09); ver la sección 16.7 (ADR-0174).
+
 **`POST /v1/admin/orders/{orderId}/retry-fulfillment`** — `orders.manage`.
 
 - Request: `{ "version" }`. Solo en AWAITING_MANUAL_FULFILLMENT: intenta reservar y confirmar el stock; si lo logra, pasa a PAID (ADR-0012). Si se decide no surtir, se usa `/cancel`.
@@ -1736,7 +1744,7 @@ Orden: `placedAt` (defecto `-placedAt`), `orderNumber`, `grandTotal`. Response: 
 
 UC-ORD-09 y UC-ORD-10 no tienen API: los ejecutan eventos y jobs.
 
-Implementado en T-230 (ADR-0136): cada minuto vencen, por lotes de 100, las órdenes PENDING_PAYMENT con `paymentDueAt` vencido, junto con su reserva. La orden muestra EXPIRED con `expiredAt` y `paymentDueAt` en `null`; su historial suma el cambio sin actor. El pago iniciado sigue PENDING: el comprador ya no puede iniciarlo (409), pero el staff todavía puede registrar su pago en tienda (pago tardío, ADR-0012). Una orden vencida no se cancela (409).
+Implementado en T-230 (ADR-0136): cada minuto vencen, por lotes de 100, las órdenes PENDING_PAYMENT con `paymentDueAt` vencido, junto con su reserva; desde T-184, salvo las ventas que aparta una orden de trabajo abierta (`heldAt`, ADR-0174). La orden muestra EXPIRED con `expiredAt` y `paymentDueAt` en `null`; su historial suma el cambio sin actor. El pago iniciado sigue PENDING: el comprador ya no puede iniciarlo (409), pero el staff todavía puede registrar su pago en tienda (pago tardío, ADR-0012). Una orden vencida no se cancela (409).
 
 Implementado en T-180 parte b (ADR-0133):
 
@@ -1778,8 +1786,8 @@ Una caja por local: el corte es de un almacén y un día de la Ciudad de México
 **Qué cuenta el día** (BR-ORD-23):
 
 - las órdenes del canal `STORE` del almacén colocadas ese día (`placedCount`, `placedAmount` con su total y `pendingPaymentCount`, las que siguen sin pago) y las canceladas ese día (`cancelledCount`), cuando sea que se colocaron;
-- los cobros capturados ese día de las órdenes de la tienda física del almacén, aunque la orden sea de otro día, en `payments`: siempre cuatro grupos y en este orden, `CASH`, `CARD_TERMINAL`, `TRANSFER` y `null` (sin método: de un proveedor o sin que el staff lo dijera), cada uno con `count` y `amount`; `paymentAmount` es el total;
-- los reembolsos completados ese día de esas órdenes (`refundCount`, `refundAmount`) y, de ellos, los de pagos en efectivo (`cashRefundAmount`);
+- los cobros capturados ese día de las órdenes de la tienda física del almacén, aunque la orden sea de otro día, y desde T-198 cada abono el día en que entró (ADR-0174), en `payments`: siempre cuatro grupos y en este orden, `CASH`, `CARD_TERMINAL`, `TRANSFER` y `null` (sin método: de un proveedor o sin que el staff lo dijera), cada uno con `count` y `amount`; `paymentAmount` es el total;
+- los reembolsos completados ese día de esas órdenes (`refundCount`, `refundAmount`) y, de ellos, los de pagos en efectivo (`cashRefundAmount`); el reembolso de abonos cobrados de varias formas cuenta una vez por forma, con lo que entró de cada una;
 - `expectedCash`: lo cobrado en efectivo menos lo reembolsado de pagos en efectivo;
 - `byStaff`: por la cuenta de staff que registró cada cobro o reembolso, `{ staffId, paymentCount, paymentAmount, cashAmount, refundAmount }`, en el orden en que aparecen; los que no registró nadie (`staffId` `null`) van al final;
 - `openPriceLineCount` y `openPriceAmount`: las líneas de precio libre (BR-ORD-22) de las órdenes colocadas ese día, sin las canceladas, reembolsadas o vencidas.
@@ -1813,6 +1821,7 @@ Guarda las cifras del día en ese momento (`summary`), `expectedCash`, `countedC
 | GET | `/v1/admin/payments` | `orders.read` | Consulta |
 | GET | `/v1/admin/payments/{paymentId}` | `orders.read` | Consulta |
 | POST | `/v1/admin/orders/{orderId}/manual-capture` | `payments.manage` | UC-PAY-02 (ADR-0134) |
+| POST | `/v1/admin/orders/{orderId}/partial-payments` | `payments.manage` + `Idempotency-Key` | UC-PAY-09 (ADR-0174) |
 | POST | `/v1/admin/payments/{paymentId}/refunds/manual` | `payments.manage` | UC-PAY-06 |
 | POST | `/v1/admin/payments/{paymentId}/refunds/retry` | `payments.manage` | UC-PAY-07 (pendiente: T-192) |
 | GET | `/v1/admin/payment-settings` | `orders.read` | UC-PAY-08 (ADR-0162) |
@@ -1851,12 +1860,13 @@ Ordering usa a Payments y Payments nunca usa a Ordering (ADR-0134): las rutas qu
 
 ### 16.3 Consulta administrativa
 
-`AdminPayment { id, orderId, orderCode, provider, status, amount, capturedAmount, refundedAmount, currency, providerPaymentId, capturedAt, attempts: [ { status, providerReference, method, failureCode, registeredBy, note, createdAt } ], refunds: [ { id, amount, status, providerRefundId, registeredBy, note, createdAt, completedAt } ], createdAt, updatedAt, version }`.
+`AdminPayment { id, orderId, orderCode, provider, status, amount, capturedAmount, refundedAmount, currency, providerPaymentId, capturedAt, attempts: [ { status, amount, providerReference, method, failureCode, registeredBy, note, createdAt } ], refunds: [ { id, amount, status, providerRefundId, registeredBy, note, createdAt, completedAt } ], createdAt, updatedAt, version }`.
 
 - **`GET /v1/admin/payments`** — Paginado. Filtros: `status`, `provider`, `orderId`, `capturedFrom`, `capturedTo`. Orden: `createdAt` (defecto `-createdAt`), `amount`.
 - **`GET /v1/admin/payments/{paymentId}`** — 200 `AdminPayment`.
 - **Implementado en T-190 parte a (ADR-0134):** `orderCode` con guion; `attempts` del más antiguo al más reciente (iniciar el pago guarda uno PENDING, y registrarlo, uno CAPTURED con el comprobante y el staff); `refunds` vacío hasta la parte b; filtros de varios valores separados por comas.
 - **Desde T-187 (ADR-0161):** el intento CAPTURED de un pago en tienda lleva `method`, cómo cobró la tienda: `CASH`, `CARD_TERMINAL` o `TRANSFER`. Es `null` en los demás intentos, en los anteriores a ADR-0161 y cuando el staff no lo dijo.
+- **Desde T-198 (ADR-0174):** cada intento CAPTURED lleva `amount`, lo que cobró: el total, o un abono (§16.7). Es `null` en los demás intentos; los anteriores tienen el total del pago.
 - **Desde T-197 (ADR-0163):** el intento CAPTURED de un pago manual lleva `note`, la que escribió el staff al registrarlo, y el reembolso manual completado la suya. Son `null` sin nota y en los demás intentos y reembolsos. Las anteriores a T-197 se copiaron de la auditoría. La anonimización las conserva, así que no deben llevar datos sensibles.
 
 ### 16.4 Registrar pago manual (UC-PAY-02, ADR-0040, ADR-0055, ADR-0161)
@@ -1864,7 +1874,7 @@ Ordering usa a Payments y Payments nunca usa a Ordering (ADR-0134): las rutas qu
 - **`POST /v1/admin/orders/{orderId}/manual-capture`** — `payments.manage`. Antes era `POST /v1/admin/payments/manual-captures` con `orderId` en el cuerpo; la atiende Ordering, que conoce la orden (ADR-0134).
 - Request: `{ "reference": "Ticket 00452", "method": "CASH", "note": "…" }`. `reference` 1–100 (comprobante de la tienda); `method`, opcional, cómo se cobró: `CASH` (efectivo), `CARD_TERMINAL` (terminal bancaria) o `TRANSFER` (transferencia), y sin él el pago queda sin método (ADR-0161); `note` 0–500, que queda como motivo de la auditoría y, desde T-197, en el pago, donde la muestran `AdminPayment` y `AdminOrder.payment.note` (ADR-0163). Una nota en blanco no se guarda.
 - Es el cobro real de la tienda física desde la versión 1.2 (ADR-0161): deja de ser solo para pruebas. Desde la versión 1.3 lo enciende un superadministrador con `PUT /v1/admin/payment-settings` (§16.6, ADR-0162); antes, el operador con la variable `MANUAL_PAYMENTS_ENABLED`.
-- Registra el cobro por el total de la orden (crea el Payment si no existe) y produce `PaymentCaptured`; la orden sigue el flujo normal o el de pago tardío (ADR-0012), en segundo plano (sección 2.5): la respuesta trae el pago capturado, y la orden puede seguir unos instantes en su estado anterior.
+- Registra el cobro por el total de la orden, o desde T-198 por su saldo si tiene abonos (§16.7) (crea el Payment si no existe) y produce `PaymentCaptured`; la orden sigue el flujo normal o el de pago tardío (ADR-0012), en segundo plano (sección 2.5): la respuesta trae el pago capturado, y la orden puede seguir unos instantes en su estado anterior.
 - Solo órdenes en PENDING_PAYMENT o EXPIRED.
 - 200 `AdminOrder` con su pago capturado, como las demás acciones sobre la orden (ADR-0134); `payment.method` dice cómo se cobró. Auditado como `payments.manual-capture`, con el cambio de estado y el método.
 - Errores: 403 `manual-payments-disabled`, antes que cualquier otro; 404 (orden inexistente); 409 `invalid-state-transition` (otro estado de la orden o pago ya capturado).
@@ -1897,6 +1907,21 @@ Implementado en T-190 parte b (ADR-0135):
   - iniciar un pago `MANUAL` (§16.2) responde 400 `validation-error` con `isEnabledProvider` en `provider`;
   - el correo de orden recibida no da instrucciones de pago en tienda.
 - La ruta queda fuera de `/v1/admin/payments`, donde `settings` chocaría con `{paymentId}`.
+
+### 16.7 Abonos (UC-PAY-09, ADR-0174)
+
+Desde T-198 (versión 1.13). Un anticipo y el resto, o varios abonos, que completan el pago de una sola venta de mostrador.
+
+- **`POST /v1/admin/orders/{orderId}/partial-payments`** — `payments.manage`. Exige `Idempotency-Key` (sección 4): un doble envío no cobra dos veces.
+- Request `{ "amount": 50000, "reference": "Ticket 00452", "method": "CASH", "note": "Anticipo de la reparación" }`. `amount` en centavos, entero de 1 al saldo (el total menos lo abonado); `reference`, `method` y `note` como en §16.4.
+- Solo con el pago manual habilitado (§16.6), y solo una orden `IN_STORE` en PENDING_PAYMENT con su pago manual pendiente, o sin pago todavía (se crea). Una orden que se envía, o en otro estado, 409 `invalid-state-transition`.
+- Cada abono es un intento CAPTURED del pago con su `amount` (§16.3). El pago sigue PENDING con lo abonado en `capturedAmount` hasta que los abonos suman el total: el que lo completa lo captura, publica `PaymentCaptured` y la orden pasa a PAID en segundo plano, como al cobrarla (sección 2.5). `manual-capture` también cobra el saldo después de abonos.
+- Con el primer abono la venta queda apartada (`heldAt`, §8.9): ya no vence. Espera el resto, sin plazo, o que el staff la cancele (§15.7). Desligarla de una orden de trabajo, o entregar o cancelar esta, no la suelta.
+- El corte de caja cuenta cada abono el día en que entró, con su método y quién lo registró (§15.9).
+- No hay anticipo mínimo.
+- **Response 201:** `AdminOrder`, con `payment.collections` (§8.9).
+- **Errores:** 400 `idempotency-key-missing`; 400 `validation-error`, también con `maxBalance` en `amount` si pasa del saldo, con el saldo en el mensaje; 403 `manual-payments-disabled`, antes que lo demás; 404; 409 `invalid-state-transition`; 422 `idempotency-key-mismatch`.
+- Se audita como `payments.partial-payment`, con lo abonado acumulado, el método y, al completar, el cambio de estado, y la nota como motivo.
 
 ---
 
@@ -2149,6 +2174,7 @@ Swagger/OpenAPI generado desde NestJS (ADR-0002) a partir de los DTOs de Present
 | POST | `/v1/admin/work-orders/{workOrderId}/status` | `work-orders.manage` | UC-WRK-04 |
 | POST | `/v1/admin/work-orders/{workOrderId}/sales` | `work-orders.manage` | UC-WRK-05 |
 | DELETE | `/v1/admin/work-orders/{workOrderId}/sales/{orderId}` | `work-orders.manage` | UC-WRK-05 |
+| POST | `/v1/admin/work-orders/{workOrderId}/sales/payment` | `work-orders.manage` y `payments.manage` | UC-WRK-07 (ADR-0174) |
 | GET | `/v1/admin/work-orders/{workOrderId}/service-note` | `work-orders.read` | UC-WRK-06 |
 | POST | `/v1/admin/work-orders/{workOrderId}/blocked-data` | `work-orders.read-blocked` | UC-WRK-02 (ADR-0167) |
 | POST | `/v1/admin/work-orders/{workOrderId}/anonymize` | `customers.manage` | UC-IAM-19 (ADR-0167) |
@@ -2194,6 +2220,7 @@ Desde T-189 parte b. Una orden de trabajo es la nota de servicio del equipo que 
       "status": "PAID",
       "paid": true,
       "grandTotal": { "amount": 35000, "currency": "MXN" },
+      "paidAmount": { "amount": 35000, "currency": "MXN" },
       "placedAt": "2026-10-15T16:05:00.000Z",
       "paidAt": "2026-10-15T16:06:00.000Z",
       "linkedBy": "0199a1b2-…",
@@ -2215,6 +2242,8 @@ Desde T-189 parte b. Una orden de trabajo es la nota de servicio del equipo que 
 - `statusHistory`: del más antiguo al más reciente.
 - `sales` (desde T-189 parte c): las ventas de mostrador que la cobran, en el orden en que se ligaron, con su estado al momento de la consulta. `paid` es `true` si la tienda ya tiene su dinero: la venta está pagada, por surtir, enviada o entregada; una pendiente de pago, vencida, cancelada o reembolsada no lo está. `orderNumber` es el número interno, solo para el staff (ADR-0049).
 - `paidTotal`: la suma de las ventas pagadas; `unpaidTotal`, la de las que esperan su pago. Las vencidas, canceladas o reembolsadas no cuentan en ninguno. Entregar no exige pago (ADR-0165).
+- Desde T-198 (ADR-0174), cada venta trae `paidAmount`, lo que la tienda cobró de ella: su total si está pagada, lo abonado si espera su pago (§16.7) y 0 si venció, se canceló o se reembolsó. `paidTotal` suma los `paidAmount`, y `unpaidTotal` lo que deben las que esperan su pago: su total menos lo abonado.
+- Desde T-184 (ADR-0174), una venta ligada que espera su pago no vence mientras la orden de trabajo está abierta: se puede colocar al recibir el equipo y cobrar al entregarlo. Al desligarla, o al entregar o cancelar la orden de trabajo, vuelve a esperar su pago el tiempo de una reserva nueva (`RESERVATION_TTL`) y después vence.
 
 ### 25.2 `POST /v1/admin/work-orders` — Recibir un equipo (UC-WRK-01)
 
@@ -2283,6 +2312,7 @@ Desde T-189 parte b. Una orden de trabajo es la nota de servicio del equipo que 
 - Request `{ "orderId": "0199a3d0-…", "version": 2 }`: una orden colocada en la tienda física (`channel` `STORE`, ADR-0161), con cualquier forma de entrega, y la versión leída de la orden de trabajo.
 - Una venta cobra una sola orden de trabajo; una orden de trabajo, una o varias ventas, como un anticipo y la liquidación.
 - Solo mientras la orden de trabajo está abierta: entregada o cancelada, ya no liga ventas (BR-WRK-04). Lo normal es colocar la venta, ligarla y después entregar; el pago puede llegar después, y la orden de trabajo lo ve.
+- Desde T-184, la venta ligada que espera su pago queda apartada: no vence mientras la orden de trabajo esté abierta (ADR-0174). La orden muestra `heldAt` (§8.9).
 - **Response 200:** `WorkOrder`, con la venta en `sales` y una versión más.
 - **Errores:** 400 `validation-error`; 404 si la orden de trabajo no existe, o si la venta no existe o no es de la tienda física; 409 `version-conflict` con `currentVersion`; 409 `sale-not-linkable` con `saleStatus` si la venta venció, se canceló o se reembolsó; 409 `duplicate-value` (`orderId`) si ya está ligada, a esta orden de trabajo o a otra; 409 `invalid-state-transition` si la orden de trabajo se entregó o se canceló.
 - Se audita como `work-orders.sale-link`, con el ID de la venta.
@@ -2292,6 +2322,7 @@ Desde T-189 parte b. Una orden de trabajo es la nota de servicio del equipo que 
 - Para corregir una venta ligada por error, con la versión leída en `?version=`, obligatoria.
 - **Response 200:** `WorkOrder`, sin la venta y con una versión más. La venta queda libre para ligarse a otra orden de trabajo.
 - **Errores:** 400 `validation-error` sin `version`; 404 si la orden de trabajo no existe o no tiene esa venta; 409 `version-conflict` con `currentVersion`; 409 `invalid-state-transition` si la orden de trabajo se entregó o se canceló.
+- La venta, si esperaba su pago, vuelve a esperarlo el tiempo de una reserva nueva y después vence (ADR-0174).
 - Se audita como `work-orders.sale-unlink`.
 
 ### 25.9 `GET /v1/admin/work-orders/{workOrderId}/service-note` — Datos para imprimir la nota de servicio (UC-WRK-06)
@@ -2332,6 +2363,18 @@ Desde T-189 parte c2, los datos del cliente de una orden de trabajo siguen el ci
 - **Response 200:** `{ "customerName", "customerPhone", "customerEmail", "serialNumber", "accessories", "equipmentCondition", "reportedFault", "diagnosis", "workPerformed" }`, como se guardaron.
 - Solo en una orden de trabajo bloqueada. En una que no lo está, cuyos datos ya se ven, o en una anonimizada, que ya no los tiene: 409 `invalid-state-transition`. 404 si no existe.
 - Se audita como `work-orders.read-blocked-data`, con el motivo y sin los datos; si la auditoría falla, no se devuelve nada.
+
+### 25.13 `POST /v1/admin/work-orders/{workOrderId}/sales/payment` — Cobrar las ventas pendientes (UC-WRK-07, ADR-0174)
+
+Desde T-184. Para cobrar al entregar el equipo sin ir venta por venta a Pedidos.
+
+- Exige `work-orders.manage` y `payments.manage`: el Vendedor no tiene el segundo hasta que se lo den en su rol (ADR-0171).
+- Request `{ "reference": "OT-000123", "method": "CASH", "note": "Entrega del equipo", "version": 4 }`: los campos del pago en tienda (§16.4) y la versión leída de la orden de trabajo. `reference` de 1 a 100 caracteres, por ejemplo el folio; `method` y `note` opcionales, como en §16.4.
+- Registra el pago en tienda de cada venta ligada que espera su pago (`PENDING_PAYMENT`), por su total o, con abonos, por su saldo (§16.7), con el mismo comprobante, método y nota: todas o ninguna. Las pagadas, vencidas, canceladas o reembolsadas no se tocan.
+- Cada venta sigue el flujo de su pago en segundo plano, como al cobrarla sola (sección 2.5): la respuesta puede mostrarla unos instantes sin pagar. Después se entrega cada venta (`hand-over`, §15.7) y la orden de trabajo (§25.6); la orden de trabajo no cambia aquí.
+- **Response 200:** `WorkOrder`, con la misma versión.
+- **Errores:** 400 `validation-error`; 404 si la orden de trabajo no existe; 409 `version-conflict` con `currentVersion`; 409 `invalid-state-transition` si la orden de trabajo se entregó o se canceló, si no tiene ventas por cobrar o si una venta se pagó o cambió mientras tanto (no se cobra ninguna); 403 `manual-payments-disabled` con el pago en tienda deshabilitado (§16.6).
+- Se audita como `work-orders.sales-payment`, con las ventas cobradas y la nota como motivo, además del `payments.manual-capture` de cada venta.
 
 ### 25.12 `POST /v1/admin/work-orders/{workOrderId}/anonymize` — Anonimizar una orden de trabajo (ADR-0167)
 

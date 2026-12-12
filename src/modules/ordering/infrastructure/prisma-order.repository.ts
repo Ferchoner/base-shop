@@ -122,7 +122,11 @@ export class PrismaOrderRepository extends OrderRepository {
   async dueForExpiry(at: Date, limit: number): Promise<OrderId[]> {
     const rows = await this.txHost.tx.order.findMany({
       select: { id: true },
-      where: { status: 'PENDING_PAYMENT', paymentDueAt: { lte: at } },
+      where: {
+        status: 'PENDING_PAYMENT',
+        heldAt: null,
+        paymentDueAt: { lte: at },
+      },
       orderBy: [{ paymentDueAt: 'asc' }, { id: 'asc' }],
       take: limit,
     });
@@ -198,6 +202,8 @@ export class PrismaOrderRepository extends OrderRepository {
         concludedAt: o.concludedAt,
         blockedAt: o.blockedAt,
         reservationId: o.reservationId,
+        paymentDueAt: o.paymentDueAt,
+        heldAt: o.heldAt,
         paidAt: o.paidAt,
         shippedAt: o.shippedAt,
         deliveredAt: o.deliveredAt,
@@ -283,6 +289,7 @@ function toSnapshot(row: OrderRow) {
         ? null
         : toId<'Reservation'>(row.reservationId),
     paymentDueAt: row.paymentDueAt,
+    heldAt: row.heldAt,
     channel: row.channel,
     sourceCartId:
       row.sourceCartId === null ? null : toId<'Cart'>(row.sourceCartId),

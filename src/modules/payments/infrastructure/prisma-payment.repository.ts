@@ -117,6 +117,7 @@ export class PrismaPaymentRepository extends PaymentRepository {
         id: newId(),
         paymentId,
         status: attempt.status,
+        amount: attempt.amount?.amount ?? null,
         providerReference: attempt.providerReference,
         method: attempt.method,
         failureCode: attempt.failureCode,
@@ -173,6 +174,7 @@ function toPayment(row: PaymentRow): Payment {
     capturedAt: row.capturedAt,
     attempts: row.attempts.map((attempt) => ({
       status: attempt.status,
+      amount: attempt.amount === null ? null : money(attempt.amount),
       providerReference: attempt.providerReference,
       method: attempt.method,
       failureCode: attempt.failureCode,

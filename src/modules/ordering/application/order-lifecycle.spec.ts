@@ -4,6 +4,7 @@ import {
   type DomainEvent,
   type DomainEventPublisher,
   InvalidStateTransitionError,
+  InvalidValueError,
   Money,
   newId,
   NotFoundError,
@@ -258,7 +259,13 @@ function fakeStock(
   return { stock, calls, reservation, restocks, reservedIn };
 }
 
-function setUp(order: Order, options: Parameters<typeof fakeStock>[0] = {}) {
+function setUp(
+  order: Order,
+  options: Parameters<typeof fakeStock>[0] & {
+    /** What partial payments collected of its pending payment, in cents (ADR-0174). */
+    deposits?: number;
+  } = {},
+) {
   const orders = new InMemoryOrders(order);
   const { stock, calls, reservation, restocks, reservedIn } =
     fakeStock(options);
@@ -277,10 +284,23 @@ function setUp(order: Order, options: Parameters<typeof fakeStock>[0] = {}) {
       calls.push('startRefund');
       return Promise.resolve();
     },
-    cancelPending: () => {
-      calls.push('cancelPending');
+    cancelPending: (_: OrderId, refundDeposits: boolean) => {
+      calls.push(
+        refundDeposits ? 'cancelPending refundDeposits' : 'cancelPending',
+      );
       return Promise.resolve();
     },
+    paymentsOf: (ids: readonly OrderId[]) =>
+      Promise.resolve(
+        new Map(
+          options.deposits === undefined
+            ? []
+            : ids.map((id) => [
+                id,
+                { status: 'PENDING', capturedAmount: mxn(options.deposits!) },
+              ]),
+        ),
+      ),
   } as unknown as OrderPayments;
   const shipments = {
     createFor: () => {
@@ -390,6 +410,89 @@ describe('OrderLifecycle: cancelling (UC-ORD-07)', () => {
         reason: 'Duplicado',
       },
     ]);
+  });
+
+  const cancelledEvent = (orderId: OrderId, refundStarted: boolean) => ({
+    eventId: expect.any(String),
+    eventType: 'OrderCancelled',
+    occurredAt: NOW,
+    orderId,
+    refundStarted,
+  });
+
+  it('asks whether the partial payments of an unpaid sale go back, and changes nothing without the answer (ADR-0174)', async () => {
+    const order = saved('PENDING_PAYMENT');
+    const { lifecycle, orders, calls } = setUp(order, { deposits: 5_000 });
+
+    await expect(cancel(lifecycle, order)).rejects.toThrow(InvalidValueError);
+
+    expect(orders.saved).toEqual([]);
+    expect(calls).toEqual([]);
+  });
+
+  it('keeps the partial payments of a cancelled sale, concluded at once, when the staff says so (ADR-0174)', async () => {
+    const order = saved('PENDING_PAYMENT');
+    const { lifecycle, orders, calls, audited, published } = setUp(order, {
+      deposits: 5_000,
+    });
+
+    await lifecycle.cancel({
+      orderId: order.id,
+      actorId: staff,
+      reason: 'Ya no lo quiso',
+      restock: false,
+      refundDeposits: false,
+      version: 3,
+    });
+
+    expect(savedOne(orders).snapshot).toMatchObject({
+      status: 'CANCELLED',
+      concludedAt: NOW,
+    });
+    expect(calls).toEqual(['release', 'cancelPending']);
+    expect(audited[0]?.changes).toEqual({
+      status: { from: 'PENDING_PAYMENT', to: 'CANCELLED' },
+      refundDeposits: { from: null, to: false },
+    });
+    expect(published).toEqual([cancelledEvent(order.id, false)]);
+  });
+
+  it('gives back the partial payments of a cancelled sale, which waits for the refund like a paid one (ADR-0174)', async () => {
+    const order = saved('PENDING_PAYMENT');
+    const { lifecycle, orders, calls, published } = setUp(order, {
+      deposits: 5_000,
+    });
+
+    await lifecycle.cancel({
+      orderId: order.id,
+      actorId: staff,
+      reason: 'Ya no lo quiso',
+      restock: false,
+      refundDeposits: true,
+      version: 3,
+    });
+
+    const cancelled = savedOne(orders);
+    expect(cancelled.snapshot).toMatchObject({
+      status: 'CANCELLED',
+      concludedAt: null,
+    });
+    expect(cancelled.awaitsRefund).toBe(true);
+    expect(calls).toEqual(['release', 'cancelPending refundDeposits']);
+    expect(published).toEqual([cancelledEvent(order.id, true)]);
+
+    const refunded = new Date('2026-10-01T14:00:00.000Z');
+    const refund = setUp(cancelled);
+    expect(
+      await refund.lifecycle.recordRefund({
+        orderId: order.id,
+        completedAt: refunded,
+      }),
+    ).toBe('refunded');
+    expect(savedOne(refund.orders).snapshot).toMatchObject({
+      status: 'REFUNDED',
+      concludedAt: refunded,
+    });
   });
 
   it('gives back the use of the coupon of a cancelled order, paid or not, never of an automatic promotion (ADR-0168)', async () => {
@@ -841,7 +944,11 @@ describe('OrderLifecycle: a completed refund (ADR-0051, ADR-0135)', () => {
   it('changes nothing for an order already refunded or one that is not a cancelled one with a payment', async () => {
     for (const [order, outcome] of [
       [saved('REFUNDED', CAPTURED), 'already-processed'],
-      [saved('CANCELLED'), 'unexpected'],
+      // Cancelled unpaid, so concluded then (ADR-0145).
+      [
+        Order.restore({ ...saved('CANCELLED').snapshot, concludedAt: NOW }),
+        'unexpected',
+      ],
       [saved('PAID', CAPTURED), 'unexpected'],
     ] as const) {
       const { lifecycle, orders } = setUp(order);

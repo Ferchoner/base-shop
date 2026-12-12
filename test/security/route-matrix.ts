@@ -287,6 +287,10 @@ export const ROUTE_MATRIX: Record<string, RouteSecurity> = {
   'POST /v1/admin/orders/:orderId/manual-capture': {
     access: ['payments.manage'],
   },
+  'POST /v1/admin/orders/:orderId/partial-payments': {
+    access: ['payments.manage'],
+    idempotent: 'user',
+  },
   'POST /v1/admin/orders/:orderId/reorder': { access: ['orders.manage'] },
   'POST /v1/admin/orders/:orderId/restocks': {
     access: ['inventory.write'],
@@ -365,6 +369,10 @@ export const ROUTE_MATRIX: Record<string, RouteSecurity> = {
   },
   'DELETE /v1/admin/work-orders/:workOrderId/sales/:orderId': {
     access: ['work-orders.manage'],
+  },
+  // Collecting what a work order still owes takes both permissions (ADR-0174).
+  'POST /v1/admin/work-orders/:workOrderId/sales/payment': {
+    access: ['work-orders.manage', 'payments.manage'],
   },
   'GET /v1/admin/work-orders/:workOrderId/service-note': {
     access: ['work-orders.read'],

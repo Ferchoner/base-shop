@@ -152,6 +152,119 @@ describe('Payments: persistence (T-190)', () => {
     ).rejects.toThrow(/payment_attempts_method_check/);
   });
 
+  it('keeps each partial payment with its amount, counts it on its day, and gives a refund back the way it came in (ADR-0174)', async () => {
+    const DAY = new Date('2026-10-01T00:00:00.000Z');
+    const NEXT = new Date('2026-10-02T00:00:00.000Z');
+    const SECOND = new Date('2026-10-02T15:00:00.000Z');
+    const payment = started(19_900);
+    await run(() => payments.insert(payment, START));
+    const collect = async (
+      amount: number,
+      method: PaymentMethod,
+      now: Date,
+    ) => {
+      const saved = (await run(() => payments.findByOrder(payment.orderId)))!;
+      saved.collectManually({
+        amount: Money.of(amount, 'MXN'),
+        reference: `Abono ${amount}`,
+        method,
+        note: null,
+        registeredBy: newId<'User'>(),
+        now,
+      });
+      await run(() => payments.save(saved, now));
+    };
+    await collect(5_000, 'CASH', LATER);
+
+    const pending = (await queries.paymentsOf([payment.orderId])).get(
+      payment.orderId,
+    );
+    expect(pending).toMatchObject({
+      status: 'PENDING',
+      capturedAmount: Money.of(5_000, 'MXN'),
+      capturedAt: null,
+      collections: [
+        {
+          amount: Money.of(5_000, 'MXN'),
+          method: 'CASH',
+          reference: 'Abono 5000',
+          collectedAt: LATER,
+        },
+      ],
+    });
+    await collect(14_900, 'TRANSFER', SECOND);
+
+    const read = (await run(() => payments.findByOrder(payment.orderId)))!;
+    expect(read.snapshot).toMatchObject({
+      status: 'CAPTURED',
+      capturedAmount: Money.of(19_900, 'MXN'),
+      capturedAt: SECOND,
+    });
+    expect(
+      (await queries.findPayment(payment.id))?.attempts.map(
+        ({ status, amount }) => [status, amount?.amount ?? null],
+      ),
+    ).toEqual([
+      ['PENDING', null],
+      ['CAPTURED', 5_000],
+      ['CAPTURED', 14_900],
+    ]);
+    // Each partial payment counts on the day it came in.
+    const first = await queries.movementsBetween(DAY, NEXT);
+    const second = await queries.movementsBetween(NEXT, new Date('2026-10-03'));
+    expect(first.captures).toEqual([
+      expect.objectContaining({
+        orderId: payment.orderId,
+        method: 'CASH',
+        amount: Money.of(5_000, 'MXN'),
+        capturedAt: LATER,
+      }),
+    ]);
+    expect(second.captures).toEqual([
+      expect.objectContaining({
+        method: 'TRANSFER',
+        amount: Money.of(14_900, 'MXN'),
+        capturedAt: SECOND,
+      }),
+    ]);
+    // Its refund leaves each drawer with what came into it.
+    const REFUNDED = new Date('2026-10-03T12:00:00.000Z');
+    await run(async () => {
+      const locked = (await payments.lock(payment.id))!;
+      locked.startRefund(newId<'Refund'>(), REFUNDED);
+      locked.completeManualRefund({
+        reference: 'Devolución 1',
+        note: null,
+        registeredBy: newId<'User'>(),
+        now: REFUNDED,
+      });
+      await payments.save(locked, REFUNDED);
+    });
+    const refunds = (
+      await queries.movementsBetween(
+        new Date('2026-10-03'),
+        new Date('2026-10-04'),
+      )
+    ).refunds;
+    expect(
+      refunds.map(({ paymentMethod, amount }) => [
+        paymentMethod,
+        amount.amount,
+      ]),
+    ).toEqual([
+      ['CASH', 5_000],
+      ['TRANSFER', 14_900],
+    ]);
+    // Only a captured attempt collects money, and always some.
+    for (const change of [
+      prisma.$executeRaw`UPDATE payment_attempts SET amount = 100 WHERE status = 'PENDING'`,
+      prisma.$executeRaw`UPDATE payment_attempts SET amount = NULL WHERE status = 'CAPTURED'`,
+      prisma.$executeRaw`UPDATE payment_attempts SET amount = 0 WHERE status = 'CAPTURED'`,
+    ]) {
+      await expect(change).rejects.toThrow(/payment_attempts_amount_check/);
+    }
+  });
+
   it('keeps the note of the staff on a manual payment and on its refund, and shows them (ADR-0163)', async () => {
     const payment = await captured(
       19_900,

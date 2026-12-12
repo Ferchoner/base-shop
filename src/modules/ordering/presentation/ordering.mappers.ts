@@ -185,6 +185,7 @@ export function toAdminOrderSummaryDto(
     version: view.version,
     anonymizedAt: view.anonymizedAt,
     blockedAt: view.blockedAt,
+    heldAt: view.heldAt,
     shippingAddress:
       view.shippingAddress === null ? null : { ...view.shippingAddress },
   };
@@ -268,6 +269,10 @@ function toAdminOrderPaymentDto(payment: OrderPayment): AdminOrderPaymentDto {
     capturedAt: payment.capturedAt,
     method: payment.method,
     note: payment.note,
+    collections: payment.collections.map((collection) => ({
+      ...collection,
+      amount: toMoneyDto(collection.amount),
+    })),
     refunds: payment.refunds.map((refund) => ({
       ...refund,
       amount: toMoneyDto(refund.amount),

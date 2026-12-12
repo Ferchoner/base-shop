@@ -17,7 +17,9 @@ import { findWorkOrder } from './work-order-support.js';
  * Links the counter sales that pay for a work order, and unlinks one linked by mistake (UC-WRK-05, ADR-0167), while
  * the work order is open, with its `version`. Only a sale of the physical store that can still be paid is linked, and
  * a sale pays for one work order at most. The work order charges nothing: the sale has its own payment, and
- * delivering does not ask for it (ADR-0165). Audited as `work-orders.sale-link` and `work-orders.sale-unlink`.
+ * delivering does not ask for it (ADR-0165). A linked sale that waits for its payment does not expire while the work
+ * order is open; unlinked, it waits again for a while (ADR-0174). Audited as `work-orders.sale-link` and
+ * `work-orders.sale-unlink`.
  */
 @Injectable()
 export class WorkOrderSales {
@@ -52,6 +54,8 @@ export class WorkOrderSales {
       const now = this.clock.now();
       workOrder.linkSale(input.orderId, input.staffId, now);
       await this.workOrders.save(workOrder, now);
+      // While the work order is open, its sale does not expire (ADR-0174).
+      await this.sales.hold([input.orderId]);
       await this.audit.record({
         action: 'work-orders.sale-link',
         resource: { type: 'work-order', id: input.id },
@@ -74,6 +78,7 @@ export class WorkOrderSales {
       assertVersion(workOrder.version, input.version);
       workOrder.unlinkSale(input.orderId);
       await this.workOrders.save(workOrder, this.clock.now());
+      await this.sales.release([input.orderId]);
       await this.audit.record({
         action: 'work-orders.sale-unlink',
         resource: { type: 'work-order', id: input.id },

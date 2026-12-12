@@ -1,12 +1,19 @@
 import { Injectable } from '@nestjs/common';
-import { type Money, toId } from '../../../shared-kernel/index.js';
+import {
+  Money,
+  toId,
+  TransactionManager,
+} from '../../../shared-kernel/index.js';
 import type { OrderStatus } from '../domain/order.js';
 import { formatPublicCode } from '../domain/public-code.js';
 import {
   type AnonymizedBuyer,
   OrderAnonymizations,
 } from './order-anonymizations.use-case.js';
+import { OrderPaymentRequests } from './order-payment-requests.use-case.js';
 import { OrderingQueries } from './ordering.queries.js';
+import { OrderPayments, type PaymentMethod } from './payment-ports.js';
+import { StoreSaleHolds } from './store-sale-holds.use-case.js';
 
 /** A line of an order, as its emails show it. */
 export interface OrderNoticeLine {
@@ -86,6 +93,11 @@ export interface StoreSale {
   readonly placedAt: Date;
   readonly paidAt: Date | null;
   readonly payment: StoreSalePayment;
+  /**
+   * What the store collected of it: its total once paid; what its partial payments collected while it waits for its
+   * payment (ADR-0174); nothing otherwise.
+   */
+  readonly paidAmount: Money;
 }
 
 const PAID_STATUSES: readonly OrderStatus[] = [
@@ -105,6 +117,10 @@ export class OrderingFacade {
   constructor(
     private readonly queries: OrderingQueries,
     private readonly anonymizations: OrderAnonymizations,
+    private readonly holds: StoreSaleHolds,
+    private readonly paymentRequests: OrderPaymentRequests,
+    private readonly payments: OrderPayments,
+    private readonly transactions: TransactionManager,
   ) {}
 
   /**
@@ -140,20 +156,81 @@ export class OrderingFacade {
     const views = await this.queries.storeOrders(
       orderIds.map((id) => toId<'Order'>(id)),
     );
-    return views.map((view) => ({
-      orderId: view.id,
-      publicCode: formatPublicCode(view.publicCode),
-      orderNumber: view.orderNumber,
-      status: view.status,
-      grandTotal: view.totals.grandTotal,
-      placedAt: view.placedAt,
-      paidAt: view.paidAt,
-      payment: PAID_STATUSES.includes(view.status)
+    const pending = views
+      .filter(({ status }) => status === 'PENDING_PAYMENT')
+      .map(({ id }) => id);
+    const deposits =
+      pending.length === 0
+        ? new Map<string, { readonly capturedAmount: Money }>()
+        : await this.payments.paymentsOf(pending);
+    return views.map((view) => {
+      const payment: StoreSalePayment = PAID_STATUSES.includes(view.status)
         ? 'PAID'
         : view.status === 'PENDING_PAYMENT'
           ? 'PENDING'
-          : 'NONE',
-    }));
+          : 'NONE';
+      const zero = Money.zero(view.totals.grandTotal.currency);
+      return {
+        orderId: view.id,
+        publicCode: formatPublicCode(view.publicCode),
+        orderNumber: view.orderNumber,
+        status: view.status,
+        grandTotal: view.totals.grandTotal,
+        placedAt: view.placedAt,
+        paidAt: view.paidAt,
+        payment,
+        paidAmount:
+          payment === 'PAID'
+            ? view.totals.grandTotal
+            : payment === 'PENDING'
+              ? (deposits.get(view.id)?.capturedAmount ?? zero)
+              : zero,
+      };
+    });
+  }
+
+  /**
+   * Holds these unpaid sales of the store, so they do not expire while a work order that is open has them (ADR-0174),
+   * in the transaction of the caller. A sale that is paid, expired or cancelled, or an unknown ID, is left alone.
+   */
+  holdStoreSales(orderIds: readonly string[]): Promise<void> {
+    return this.holds.hold(orderIds.map((id) => toId<'Order'>(id)));
+  }
+
+  /**
+   * Releases these held sales (ADR-0174), in the transaction of the caller: they wait for their payment again for the
+   * time of a new reservation, and then expire. One that is not held, or an unknown ID, is left alone.
+   */
+  releaseStoreSales(orderIds: readonly string[]): Promise<void> {
+    return this.holds.release(orderIds.map((id) => toId<'Order'>(id)));
+  }
+
+  /**
+   * Registers the payment in the store of each of these sales for its total (UC-PAY-02, ADR-0174), with the same
+   * receipt, method and note, all or none, in the transaction of the caller. Each order follows the normal flow
+   * of its payment in the background.
+   *
+   * @throws ManualPaymentsDisabledError, before anything else; NotFoundError for an unknown order;
+   *   InvalidStateTransitionError for an order that is neither PENDING_PAYMENT nor EXPIRED, or was paid already.
+   */
+  payStoreSales(input: {
+    orderIds: readonly string[];
+    staffId: string;
+    reference: string;
+    method: PaymentMethod | null;
+    note: string | null;
+  }): Promise<void> {
+    return this.transactions.run(async () => {
+      for (const orderId of input.orderIds) {
+        await this.paymentRequests.captureManually({
+          orderId: toId<'Order'>(orderId),
+          staffId: toId<'User'>(input.staffId),
+          reference: input.reference,
+          method: input.method,
+          note: input.note,
+        });
+      }
+    });
   }
 
   /** The order for its emails; `null` when it does not exist. */

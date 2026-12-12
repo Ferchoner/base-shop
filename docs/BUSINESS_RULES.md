@@ -128,7 +128,7 @@ Cada regla indica su fuente. Lo no definido se marca como PENDIENTE DE DEFINICI�
 - BR-ORD-04. Se permite compra como invitado con email de contacto (ADR-0010).
 - BR-ORD-05. Estados (ADR-0009): PendingPayment, Paid, AwaitingManualFulfillment, Shipped, Delivered, Cancelled, Expired, Refunded. Solo se permiten las transiciones de la tabla de `REQUIREMENTS.md` (sección 3.1).
 - BR-ORD-06. Si el total recalculado en PlaceOrder no coincide con `expectedTotal`, la orden no se crea (ADR-0019).
-- BR-ORD-07. Una orden en PendingPayment expira cuando vence su reserva. Un job vence la orden y su reserva juntas, a más tardar un minuto después (ADR-0136).
+- BR-ORD-07. Una orden en PendingPayment expira cuando vence su reserva. Un job vence la orden y su reserva juntas, a más tardar un minuto después (ADR-0136). Una venta de mostrador que aparta una orden de trabajo abierta no vence mientras tanto; al soltarla, espera su pago el tiempo de una reserva nueva (ADR-0174). Tampoco vence una con abonos (BR-PAY-15), y soltarla de la orden de trabajo no la suelta.
 - BR-ORD-08. Solo se marca pagada si el monto capturado es igual al total.
 - BR-ORD-09. Si llega un pago para una orden expirada, se intenta reservar; si no hay stock, la orden pasa a AwaitingManualFulfillment (ADR-0012).
 - BR-ORD-10. Un invitado consulta su pedido con email de contacto y el código público de la orden. Si perdió el código, pide con su email un enlace de acceso: llega a ese buzón solo si el email tiene órdenes de invitado, sirve una vez y muestra sus órdenes (ADR-0020, ADR-0148).
@@ -150,7 +150,7 @@ Cada regla indica su fuente. Lo no definido se marca como PENDIENTE DE DEFINICI�
 
 - BR-PAY-01. Un Payment por orden.
 - BR-PAY-02. El monto se obtiene de la orden, nunca del cliente.
-- BR-PAY-03. Captura inmediata (ADR-0013).
+- BR-PAY-03. Captura inmediata (ADR-0013). Desde la versión 1.13, el pago manual de una venta de mostrador también se cobra en abonos (BR-PAY-15, ADR-0174).
 - BR-PAY-04. Los reembolsos suman como máximo lo capturado.
 - BR-PAY-05. Las transiciones son monótonas: un evento tardío o duplicado del proveedor no revierte un estado posterior.
 - BR-PAY-06. Los webhooks se deduplican por ID de evento del proveedor.
@@ -162,10 +162,12 @@ Cada regla indica su fuente. Lo no definido se marca como PENDIENTE DE DEFINICI�
 - BR-PAY-12. El pago manual se hace físicamente en la tienda; la API indica pago en tienda con el código público y el total. Solo se registra sobre órdenes en PendingPayment o Expired (ADR-0055).
 - BR-PAY-13. El adaptador de PayPal no se habilita hasta verificarse en sandbox (ADR-0040).
 - BR-PAY-14. Un pago tiene como máximo un reembolso activo (pendiente o completado); lo garantiza un índice único parcial (ADR-0051, ADR-0066). El reembolso se inicia con la orden bloqueada, así que dos inicios a la vez se esperan (ADR-0135).
+- BR-PAY-15. Abonos (ADR-0174): el pago manual de una venta de mostrador (`IN_STORE`) que espera su pago se cobra en partes, un anticipo y el resto o varios abonos, sin mínimo y cada uno hasta el saldo. Cada abono guarda su monto, comprobante, método y quién lo registró. El pago sigue pendiente hasta que suman el total, y el que lo completa lo captura con el mismo efecto que BR-PAY-10. Con el primer abono la venta queda apartada y no vence (BR-ORD-07). El corte de caja cuenta cada abono el día en que entró.
+- BR-PAY-16. Al cancelar una venta con abonos, quien tiene `payments.manage` decide si la tienda los conserva o los devuelve; no hay valor por defecto. Devueltos, se reembolsa todo lo abonado como un pago capturado (BR-PAY-11) y la orden pasa a Refunded; conservados, el pago queda cancelado con lo abonado y la orden concluye (ADR-0174).
 
 ## Cancelaciones y devoluciones
 
-- BR-CAN-01. No se cancela una orden en Shipped o posterior, ni una orden en Paid cuyo envío ya salió. Se puede cancelar en PendingPayment, Paid y AwaitingManualFulfillment. Cancelar una orden sin pagar cancela también su pago pendiente (ADR-0135); cancelar una orden en Paid cancela también su envío (ADR-0140).
+- BR-CAN-01. No se cancela una orden en Shipped o posterior, ni una orden en Paid cuyo envío ya salió. Se puede cancelar en PendingPayment, Paid y AwaitingManualFulfillment. Cancelar una orden sin pagar cancela también su pago pendiente (ADR-0135), y con abonos el staff decide si se devuelven (BR-PAY-16); cancelar una orden en Paid cancela también su envío (ADR-0140).
 - BR-CAN-02. Cancelar una orden pagada (Paid o AwaitingManualFulfillment) la lleva a Cancelled e inicia el reembolso total; al confirmarse el reembolso pasa a Refunded. Si el reembolso falla, permanece en Cancelled y se puede reintentar (ADR-0051).
 - BR-CAN-03. Solo el personal con permiso `orders.manage` (Administrador y Superadministrador, ADR-0043) puede cancelar. El cliente no cancela desde la API (ADR-0021).
 - BR-CAN-04. Devoluciones: fuera del MVP (ADR-0018).
@@ -221,6 +223,8 @@ Fuera del MVP (ADR-0018). La orden incluye un campo de descuento desde el inicio
 - BR-WRK-05. La orden de trabajo no cobra: su costo estimado es informativo, y entregarla no exige pago, por garantías o revisiones sin costo (ADR-0165).
 - BR-WRK-06. A una orden de trabajo abierta se le ligan una o varias ventas de mostrador que la cobran, como un anticipo y la liquidación; una venta cobra una sola orden de trabajo. Solo se ligan ventas de la tienda física que no vencieron, ni se cancelaron, ni se reembolsaron (ADR-0167).
 - BR-WRK-07. Una venta ligada está pagada si la tienda tiene su dinero: pagada, por surtir, enviada o entregada. La orden de trabajo suma lo pagado y lo que espera su pago; lo vencido, cancelado o reembolsado no cuenta (ADR-0167).
+- BR-WRK-09. Una venta ligada que espera su pago no vence mientras su orden de trabajo está abierta. Al desligarla, o al entregar o cancelar la orden de trabajo, vuelve a esperar su pago el tiempo de una reserva nueva (ADR-0174).
+- BR-WRK-10. Lo que una orden de trabajo abierta debe se cobra en un solo paso: el pago en tienda de cada venta que espera su pago, por su total o su saldo tras abonos, con un comprobante y un método, todas o ninguna. Exige `work-orders.manage` y `payments.manage` (ADR-0174).
 - BR-WRK-08. Los datos del cliente de una orden de trabajo siguen las fases de BR-PRIV-05, contadas desde que se entregó o se canceló. Anonimizarla borra el nombre, el teléfono, el email, el número de serie y los textos que pueden citar al cliente, y conserva el folio, los estados, el equipo, el costo estimado y las ventas. Anonimizar la cuenta de un cliente anonimiza sus órdenes de trabajo, y no procede si tiene una sin entregar ni cancelar (ADR-0167).
 
 ## Notificaciones

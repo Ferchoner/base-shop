@@ -30,6 +30,10 @@ import {
   WORK_ORDER_TEXT_LIMITS as LIMITS,
   type WorkOrderStatus,
 } from '../application/work-order-values.js';
+import {
+  SALE_PAYMENT_METHODS,
+  type SalePaymentMethod,
+} from '../application/work-order-ports.js';
 
 // Plain string, number and boolean fields are documented by the Swagger plugin from their types and comments;
 // fields holding other DTOs, lists, dates, enums, objects or null declare their type with @ApiProperty
@@ -559,14 +563,15 @@ export class WorkOrderDto extends WorkOrderSummaryDto {
 
   @ApiProperty({
     type: () => MoneyDto,
-    description: 'El total de las ventas ligadas que están pagadas.',
+    description:
+      'Lo cobrado de las ventas ligadas: el total de las pagadas más lo abonado a las que esperan su pago (ADR-0174).',
   })
   paidTotal: MoneyDto;
 
   @ApiProperty({
     type: () => MoneyDto,
     description:
-      'El total de las ventas ligadas que esperan su pago; las vencidas, canceladas o reembolsadas no cuentan.',
+      'Lo que deben las ventas ligadas que esperan su pago: su total menos lo abonado; las vencidas, canceladas o reembolsadas no cuentan.',
   })
   unpaidTotal: MoneyDto;
 }
@@ -602,6 +607,13 @@ export class LinkedSaleDto {
   @ApiProperty({ type: () => MoneyDto })
   grandTotal: MoneyDto;
 
+  @ApiProperty({
+    type: () => MoneyDto,
+    description:
+      'Lo que la tienda cobró de ella: su total si está pagada; lo abonado si espera su pago (ADR-0174); 0 si venció, se canceló o se reembolsó.',
+  })
+  paidAmount: MoneyDto;
+
   @ApiProperty({ type: String, format: 'date-time' })
   placedAt: Date;
 
@@ -626,6 +638,41 @@ export class LinkSaleDto {
   /** Una orden colocada en la tienda física (`channel` `STORE`) que no venció, ni se canceló, ni se reembolsó. */
   @IsUUID('all')
   orderId: string;
+
+  /** Versión leída de la orden de trabajo (bloqueo optimista). */
+  @IsInt()
+  @Min(1)
+  version: number;
+}
+
+/** The payment in the store of the sales a work order still owes (UC-WRK-07, API_SPEC.md §25.13, ADR-0174). */
+export class PayWorkOrderSalesDto {
+  /**
+   * Comprobante de la tienda, de 1 a 100 caracteres, el mismo en el pago de cada venta; por ejemplo, el folio.
+   * @example 'OT-000123'
+   */
+  @IsString()
+  @Length(1, 100)
+  @Matches(/\S/, NOT_BLANK)
+  reference: string;
+
+  @ApiPropertyOptional({
+    enum: SALE_PAYMENT_METHODS,
+    description:
+      'Cómo se cobró: `CASH` (efectivo), `CARD_TERMINAL` (terminal bancaria) o `TRANSFER` (transferencia). Sin él, los pagos quedan sin método (ADR-0161).',
+  })
+  @IsOptional()
+  @IsIn(SALE_PAYMENT_METHODS)
+  method?: SalePaymentMethod;
+
+  /**
+   * Nota de hasta 500 caracteres, en el pago de cada venta y en la auditoría: no escribas datos personales.
+   * @example 'Entrega del equipo reparado'
+   */
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  note?: string;
 
   /** Versión leída de la orden de trabajo (bloqueo optimista). */
   @IsInt()

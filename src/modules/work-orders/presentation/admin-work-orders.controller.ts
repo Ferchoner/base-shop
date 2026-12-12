@@ -39,6 +39,7 @@ import { UpdateWorkOrder } from '../application/update-work-order.use-case.js';
 import { WorkOrderAnonymizations } from '../application/work-order-anonymizations.js';
 import { WorkOrderLifecycle } from '../application/work-order-lifecycle.use-case.js';
 import { WorkOrderReader } from '../application/work-order-reader.js';
+import { WorkOrderPayment } from '../application/work-order-payment.use-case.js';
 import { WorkOrderSales } from '../application/work-order-sales.use-case.js';
 import {
   WorkOrderQueries,
@@ -48,6 +49,7 @@ import {
   BlockedWorkOrderDataDto,
   ChangeWorkOrderStatusDto,
   LinkSaleDto,
+  PayWorkOrderSalesDto,
   ReceiveWorkOrderDto,
   ServiceNoteDto,
   UnlinkSaleQueryDto,
@@ -95,6 +97,7 @@ export class AdminWorkOrdersController {
     private readonly updateWorkOrder: UpdateWorkOrder,
     private readonly lifecycle: WorkOrderLifecycle,
     private readonly sales: WorkOrderSales,
+    private readonly payment: WorkOrderPayment,
     private readonly anonymizations: WorkOrderAnonymizations,
   ) {}
 
@@ -306,6 +309,39 @@ export class AdminWorkOrdersController {
       id,
       orderId: saleIdOf(orderId),
       version: query.version,
+    });
+    return this.read(id);
+  }
+
+  @ApiOperation({
+    summary: 'Cobrar las ventas pendientes de la orden de trabajo',
+    description:
+      'UC-WRK-07 (ADR-0174). Registra el pago en tienda (§16.4) de cada venta ligada que espera su pago, por su total, con el mismo comprobante, método y nota, todas o ninguna, con la versión leída de la orden de trabajo en `version`. Exige `work-orders.manage` y `payments.manage`. Cada venta sigue el flujo de su pago en segundo plano, como al cobrarla sola (API_SPEC.md §2.5): la respuesta puede mostrarla unos instantes sin pagar. La orden de trabajo no cambia; se entrega después con su estado. Con el pago en tienda deshabilitado, 403 `manual-payments-disabled`; entregada, cancelada o sin ventas por cobrar, 409 `invalid-state-transition`. Se audita como `work-orders.sales-payment`, además del `payments.manual-capture` de cada venta.',
+  })
+  @ApiOkResponse({ type: WorkOrderDto })
+  @ApiProblemResponses(
+    'manual-payments-disabled',
+    'not-found',
+    'version-conflict',
+    'invalid-state-transition',
+  )
+  @RequirePermissions('work-orders.manage', 'payments.manage')
+  @HttpCode(200)
+  @Post(':workOrderId/sales/payment')
+  async paySales(
+    @CurrentUser() actor: AuthenticatedUser,
+    @Param('workOrderId') workOrderId: string,
+    @Body() body: PayWorkOrderSalesDto,
+  ): Promise<WorkOrderDto> {
+    const id = workOrderIdOf(workOrderId);
+    const note = body.note?.trim() ?? '';
+    await this.payment.pay({
+      id,
+      staffId: toId<'User'>(actor.id),
+      reference: body.reference.trim(),
+      method: body.method ?? null,
+      note: note === '' ? null : note,
+      version: body.version,
     });
     return this.read(id);
   }

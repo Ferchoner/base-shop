@@ -78,6 +78,9 @@ model Order {
   placedAt                DateTime         @map("placed_at") @db.Timestamptz(3)
   /// When the reservation of the order ends: an unpaid order expires then (ADR-0132).
   paymentDueAt            DateTime         @map("payment_due_at") @db.Timestamptz(3)
+  /// Since when an unpaid sale of the store waits for its payment with no deadline, because a work order that is open
+  /// holds it; `null` when it is not held (ADR-0174).
+  heldAt                  DateTime?        @map("held_at") @db.Timestamptz(3)
   paidAt                  DateTime?        @map("paid_at") @db.Timestamptz(3)
   shippedAt               DateTime?        @map("shipped_at") @db.Timestamptz(3)
   deliveredAt             DateTime?        @map("delivered_at") @db.Timestamptz(3)

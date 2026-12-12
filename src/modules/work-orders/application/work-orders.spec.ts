@@ -27,6 +27,7 @@ import type {
   WorkOrderWarehouses,
 } from './work-order-ports.js';
 import { WorkOrderReader } from './work-order-reader.js';
+import { WorkOrderPayment } from './work-order-payment.use-case.js';
 import { WorkOrderSales } from './work-order-sales.use-case.js';
 import type { WorkOrderQueries, WorkOrderView } from './work-orders.queries.js';
 
@@ -71,10 +72,12 @@ class InMemoryWorkOrders extends WorkOrderRepository {
     );
   }
 
-  // The retention of the data of the customer, which these use cases never reach (work-order-privacy.spec.ts).
-  lock(): Promise<WorkOrder | null> {
-    throw new Error('Not used here');
+  /** Paying its sales locks it (ADR-0174); in memory, nothing else can cross. */
+  lock(id: WorkOrderId): Promise<WorkOrder | null> {
+    return this.find(id);
   }
+
+  // The retention of the data of the customer, which these use cases never reach (work-order-privacy.spec.ts).
 
   lockOfCustomer(): Promise<WorkOrder[]> {
     throw new Error('Not used here');
@@ -147,6 +150,7 @@ function setUp(
     },
   } as unknown as AuditTrail;
   const clock = { now: () => NOW };
+  const paid: Parameters<StoreSales['pay']>[0][] = [];
   const storeSales: StoreSales = {
     of: (orderIds) => {
       calls.push(`sales ${orderIds.length}`);
@@ -155,6 +159,19 @@ function setUp(
           orderIds.includes(orderId),
         ),
       );
+    },
+    hold: (orderIds) => {
+      calls.push(`hold ${orderIds.join(',')}`);
+      return Promise.resolve();
+    },
+    release: (orderIds) => {
+      calls.push(`release ${orderIds.join(',')}`);
+      return Promise.resolve();
+    },
+    pay: (input) => {
+      calls.push(`pay ${input.orderIds.join(',')}`);
+      paid.push(input);
+      return Promise.resolve();
     },
   };
   const queries = {
@@ -185,7 +202,9 @@ function setUp(
     workOrders,
     audited,
     settings,
+    paid,
     sales: new WorkOrderSales(workOrders, storeSales, inline, audit, clock),
+    payment: new WorkOrderPayment(workOrders, storeSales, inline, audit),
     reader: new WorkOrderReader(queries, storeSales, settings),
     receive: new ReceiveWorkOrder(
       workOrders,
@@ -196,7 +215,13 @@ function setUp(
       clock,
     ),
     update: new UpdateWorkOrder(workOrders, accounts, inline, audit, clock),
-    lifecycle: new WorkOrderLifecycle(workOrders, inline, audit, clock),
+    lifecycle: new WorkOrderLifecycle(
+      workOrders,
+      storeSales,
+      inline,
+      audit,
+      clock,
+    ),
   };
 }
 
@@ -591,11 +616,12 @@ describe('WorkOrderLifecycle (UC-WRK-04)', () => {
   });
 });
 
-/** A sale of the store, at $350.00 unless said. */
+/** A sale of the store, at $350.00 unless said; an unpaid one with `deposits` collected by partial payments. */
 const sale = (
   payment: StoreSale['payment'],
   status: string,
   amount = 35_000,
+  deposits = 0,
 ): StoreSale => ({
   orderId: newId<'Order'>(),
   publicCode: 'K7M4-Q9XA',
@@ -605,6 +631,7 @@ const sale = (
   placedAt: NOW,
   paidAt: payment === 'PAID' ? NOW : null,
   payment,
+  paidAmount: Money.of(payment === 'PAID' ? amount : deposits, 'MXN'),
 });
 
 describe('WorkOrderSales (UC-WRK-05, ADR-0167)', () => {
@@ -620,7 +647,11 @@ describe('WorkOrderSales (UC-WRK-05, ADR-0167)', () => {
       version: 1,
     });
 
-    expect(setup.calls).toEqual(['transaction', 'sales 1']);
+    expect(setup.calls).toEqual([
+      'transaction',
+      'sales 1',
+      `hold ${pending.orderId}`,
+    ]);
     expect(setup.workOrders.stored.get(id)).toMatchObject({
       sales: [
         { orderId: pending.orderId, linkedBy: technician, linkedAt: NOW },
@@ -729,9 +760,12 @@ describe('WorkOrderSales (UC-WRK-05, ADR-0167)', () => {
     const orderId = pending.orderId as OrderId;
     await setup.sales.link({ id, orderId, staffId: clerk, version: 1 });
     setup.audited.length = 0;
+    setup.calls.length = 0;
 
     await setup.sales.unlink({ id, orderId, version: 2 });
 
+    // Unlinked, it may expire again (ADR-0174).
+    expect(setup.calls).toEqual(['transaction', `release ${orderId}`]);
     expect(setup.workOrders.stored.get(id)).toMatchObject({
       sales: [],
       version: 3,
@@ -755,10 +789,142 @@ describe('WorkOrderSales (UC-WRK-05, ADR-0167)', () => {
   });
 });
 
+describe('WorkOrderPayment (UC-WRK-07, ADR-0174)', () => {
+  /** A work order with these sales linked, its calls and audit forgotten. */
+  async function withSales(setup: Setup, sales: readonly StoreSale[]) {
+    const id = await received(setup);
+    let version = 1;
+    for (const { orderId } of sales) {
+      await setup.sales.link({
+        id,
+        orderId: orderId as OrderId,
+        staffId: clerk,
+        version,
+      });
+      version += 1;
+    }
+    setup.calls.length = 0;
+    setup.audited.length = 0;
+    return { id, version };
+  }
+
+  it('pays every sale that waits for its payment, all at once with one receipt, and audits which', async () => {
+    const paid = sale('PAID', 'PAID');
+    const first = sale('PENDING', 'PENDING_PAYMENT');
+    const second = sale('PENDING', 'PENDING_PAYMENT');
+    const setup = setUp({ sales: [paid, first, second] });
+    const { id, version } = await withSales(setup, [paid, first, second]);
+
+    const orderIds = await setup.payment.pay({
+      id,
+      staffId: clerk,
+      reference: 'OT-000001',
+      method: 'CASH',
+      note: 'Entrega',
+      version,
+    });
+
+    expect(orderIds).toEqual([first.orderId, second.orderId]);
+    expect(setup.calls).toEqual([
+      'transaction',
+      'sales 3',
+      `pay ${first.orderId},${second.orderId}`,
+    ]);
+    expect(setup.paid).toEqual([
+      {
+        orderIds: [first.orderId, second.orderId],
+        staffId: clerk,
+        reference: 'OT-000001',
+        method: 'CASH',
+        note: 'Entrega',
+      },
+    ]);
+    expect(setup.audited).toEqual([
+      {
+        action: 'work-orders.sales-payment',
+        resource: { type: 'work-order', id },
+        changes: {
+          paidSales: { from: [], to: [first.orderId, second.orderId] },
+        },
+        reason: 'Entrega',
+      },
+    ]);
+    // The work order itself does not change.
+    expect(setup.workOrders.stored.get(id)).toMatchObject({ version });
+  });
+
+  it('answers another version as a conflict, and a work order with nothing to collect as an invalid transition', async () => {
+    const paid = sale('PAID', 'PAID');
+    const setup = setUp({ sales: [paid] });
+    const { id, version } = await withSales(setup, [paid]);
+    const pay = (v: number) =>
+      setup.payment.pay({
+        id,
+        staffId: clerk,
+        reference: 'OT-000001',
+        method: null,
+        note: null,
+        version: v,
+      });
+
+    await expect(pay(version + 1)).rejects.toMatchObject({
+      code: 'version-conflict',
+      details: { currentVersion: version },
+    });
+    await expect(pay(version)).rejects.toMatchObject({
+      code: 'invalid-state-transition',
+      details: { currentStatus: 'RECEIVED' },
+    });
+    await expect(
+      setup.payment.pay({
+        id: newId<'WorkOrder'>() as WorkOrderId,
+        staffId: clerk,
+        reference: 'OT-000001',
+        method: null,
+        note: null,
+        version: 1,
+      }),
+    ).rejects.toMatchObject({ code: 'not-found' });
+    expect(setup.paid).toEqual([]);
+    expect(setup.audited).toEqual([]);
+  });
+
+  it('does not collect the sales of a delivered work order, which released them', async () => {
+    const pending = sale('PENDING', 'PENDING_PAYMENT');
+    const setup = setUp({ sales: [pending] });
+    const { id, version } = await withSales(setup, [pending]);
+
+    await setup.lifecycle.moveTo({
+      id,
+      status: 'DELIVERED',
+      note: null,
+      staffId: clerk,
+      version,
+    });
+
+    expect(setup.calls).toEqual(['transaction', `release ${pending.orderId}`]);
+    await expect(
+      setup.payment.pay({
+        id,
+        staffId: clerk,
+        reference: 'OT-000001',
+        method: 'CASH',
+        note: null,
+        version: version + 1,
+      }),
+    ).rejects.toMatchObject({
+      code: 'invalid-state-transition',
+      details: { currentStatus: 'DELIVERED' },
+    });
+    expect(setup.paid).toEqual([]);
+  });
+});
+
 describe('WorkOrderReader (UC-WRK-05 and 06)', () => {
   it('reads the work order with its sales in the order they were linked, and what they paid and still owe', async () => {
     const paid = sale('PAID', 'DELIVERED', 50_000);
-    const pending = sale('PENDING', 'PENDING_PAYMENT', 30_000);
+    // With a partial payment of $100.00 (ADR-0174).
+    const pending = sale('PENDING', 'PENDING_PAYMENT', 30_000, 10_000);
     const ended = sale('NONE', 'EXPIRED', 99_000);
     const later = sale('PAID', 'PAID', 20_000);
     // Ordering gives them oldest first; the work order keeps the order they were linked in.
@@ -798,8 +964,8 @@ describe('WorkOrderReader (UC-WRK-05 and 06)', () => {
     });
     expect(detail).toMatchObject({
       folio: 'OT-000001',
-      paidTotal: Money.of(70_000, 'MXN'),
-      unpaidTotal: Money.of(30_000, 'MXN'),
+      paidTotal: Money.of(80_000, 'MXN'),
+      unpaidTotal: Money.of(20_000, 'MXN'),
     });
   });
 

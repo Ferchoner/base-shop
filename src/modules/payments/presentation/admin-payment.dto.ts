@@ -40,6 +40,14 @@ export class PaymentAttemptDto {
   status: PaymentStatus;
 
   @ApiProperty({
+    type: () => MoneyDto,
+    nullable: true,
+    description:
+      'Lo que cobró un intento `CAPTURED`: el total, o un abono de un pago manual (ADR-0174); `null` en los intentos que no cobraron.',
+  })
+  amount: MoneyDto | null;
+
+  @ApiProperty({
     type: String,
     nullable: true,
     description: 'Comprobante de la tienda en un pago manual.',

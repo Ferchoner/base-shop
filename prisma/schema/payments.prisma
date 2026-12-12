@@ -67,6 +67,8 @@ model PaymentAttempt {
   id                String         @id @db.Uuid
   paymentId         String         @map("payment_id") @db.Uuid
   status            PaymentStatus
+  /// What a CAPTURED attempt collected, in cents: the whole amount or a partial payment (ADR-0174); null otherwise.
+  amount            Int?
   providerReference String?        @map("provider_reference")
   /// Only on a captured manual payment; `null` before ADR-0161, or when the staff did not say.
   method            PaymentMethod?
@@ -79,6 +81,8 @@ model PaymentAttempt {
 
   payment Payment @relation(fields: [paymentId], references: [id], onDelete: Restrict, onUpdate: Restrict)
 
+  /// The cash closing reads the money collected in a day (ADR-0174).
+  @@index([createdAt])
   @@map("payment_attempts")
 }
 

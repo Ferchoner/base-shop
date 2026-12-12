@@ -1,5 +1,14 @@
 # CHANGELOG
 
+## 1.13.0 (sin publicar)
+
+Cobrar las órdenes de trabajo al entregar y abonos a una venta de mostrador (ADR-0174).
+
+- Plan de la versión 1.13 (nuevo ADR-0174): cobrar en un paso lo que debe una orden de trabajo, con sus ventas apartadas mientras está abierta, y abonos a una venta de mostrador.
+- Paso 0 de la versión 1.13: `cross-spawn` 7.1.2 en el lockfile, por un aviso crítico de `npm audit` en producción.
+- T-184: una venta ligada que espera su pago no vence mientras la orden de trabajo está abierta (`orders.held_at`, `heldAt` en `AdminOrder`, con `paymentDueAt` en `null`); al desligarla, entregar o cancelar, espera otra vez el tiempo de una reserva. `POST /v1/admin/work-orders/{workOrderId}/sales/payment`, con `work-orders.manage` y `payments.manage`, registra el pago en tienda de todas las ventas pendientes, o de ninguna, y se audita como `work-orders.sales-payment` (ADR-0174).
+- T-198: abonos a una venta de mostrador con `POST /v1/admin/orders/{orderId}/partial-payments` (`payments.manage`, `Idempotency-Key`): el pago sigue pendiente con lo abonado hasta completar el total, la venta queda apartada y no vence, y `manual-capture` cobra el saldo. `payment.collections` en `AdminOrder`, `amount` en cada intento de `AdminPayment` (`payment_attempts.amount`) y `paidAmount` en las ventas de la orden de trabajo, cuyos totales cuentan lo abonado. El corte de caja cuenta cada abono el día en que entró. Al cancelar una venta con abonos, `refundDeposits` (con `payments.manage`) decide si se devuelven o se conservan. Se audita como `payments.partial-payment` (ADR-0174).
+
 ## 1.12.0 (2026-11-08)
 
 Ubicación de cada producto y hojas de conteo (ADR-0173).

@@ -25,6 +25,7 @@ import {
 import { WorkOrdersFacade } from './application/work-orders.facade.js';
 import { WorkOrderLifecycle } from './application/work-order-lifecycle.use-case.js';
 import { WorkOrderReader } from './application/work-order-reader.js';
+import { WorkOrderPayment } from './application/work-order-payment.use-case.js';
 import { WorkOrderSales } from './application/work-order-sales.use-case.js';
 import { WorkOrderQueries } from './application/work-orders.queries.js';
 import { WorkOrderRepository } from './domain/work-order.repository.js';
@@ -54,6 +55,7 @@ import { AdminWorkOrdersController } from './presentation/admin-work-orders.cont
     UpdateWorkOrder,
     WorkOrderLifecycle,
     WorkOrderSales,
+    WorkOrderPayment,
     WorkOrderReader,
     WorkOrderAnonymizations,
     WorkOrderRetention,

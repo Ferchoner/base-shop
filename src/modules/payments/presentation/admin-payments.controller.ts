@@ -144,7 +144,10 @@ function toAdminPaymentDto(view: AdminPaymentView): AdminPaymentDto {
     currency: view.amount.currency,
     providerPaymentId: view.providerPaymentId,
     capturedAt: view.capturedAt,
-    attempts: view.attempts.map((attempt) => ({ ...attempt })),
+    attempts: view.attempts.map((attempt) => ({
+      ...attempt,
+      amount: attempt.amount === null ? null : toMoneyDto(attempt.amount),
+    })),
     refunds: view.refunds.map((refund) => ({
       ...refund,
       amount: toMoneyDto(refund.amount),

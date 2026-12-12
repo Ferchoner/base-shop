@@ -241,6 +241,15 @@ export class AdminOrderSummaryDto extends OrderFieldsDto {
   blockedAt: Date | null;
 
   @ApiProperty({
+    type: String,
+    format: 'date-time',
+    nullable: true,
+    description:
+      'Desde cuándo una orden de trabajo abierta aparta esta venta sin pagar: no vence, y su `paymentDueAt` es `null` (ADR-0174). `null` en las demás órdenes.',
+  })
+  heldAt: Date | null;
+
+  @ApiProperty({
     type: () => AdminOrderAddressDto,
     nullable: true,
     description:
@@ -619,6 +628,15 @@ export class CancelOrderDto {
   @IsOptional()
   @IsBoolean()
   restock?: boolean;
+
+  /**
+   * Solo en una venta con abonos sin completar, y entonces obligatorio, con `payments.manage` (ADR-0174): `true`
+   * inicia la devolución de lo abonado y la orden pasa a `REFUNDED` al registrarla; `false`, la tienda lo conserva.
+   * Sin abonos se ignora.
+   */
+  @IsOptional()
+  @IsBoolean()
+  refundDeposits?: boolean;
 
   /** Versión leída (bloqueo optimista). */
   @IsInt()

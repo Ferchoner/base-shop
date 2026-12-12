@@ -1,8 +1,15 @@
-import { Money, newId } from '../../../shared-kernel/index.js';
+import {
+  Money,
+  newId,
+  type TransactionManager,
+} from '../../../shared-kernel/index.js';
 import type { PublicCode } from '../domain/public-code.js';
 import type { OrderAnonymizations } from './order-anonymizations.use-case.js';
+import type { OrderPaymentRequests } from './order-payment-requests.use-case.js';
 import { OrderingFacade } from './ordering.facade.js';
 import type { OrderingQueries, OrderView } from './ordering.queries.js';
+import type { StoreSaleHolds } from './store-sale-holds.use-case.js';
+import type { OrderPayments } from './payment-ports.js';
 
 const mxn = (amount: number) => Money.of(amount, 'MXN');
 const DUE = new Date('2026-10-02T18:20:00.000Z');
@@ -78,7 +85,14 @@ function facade(
     },
   } as unknown as OrderingQueries;
   return {
-    facade: new OrderingFacade(queries, anonymizations),
+    facade: new OrderingFacade(
+      queries,
+      anonymizations,
+      {} as StoreSaleHolds,
+      {} as OrderPaymentRequests,
+      {} as OrderPayments,
+      {} as TransactionManager,
+    ),
     asked,
   };
 }
@@ -252,12 +266,27 @@ describe('OrderingFacade, for Privacy (UC-IAM-19, ADR-0145)', () => {
         },
       } as unknown as OrderingQueries,
       {} as OrderAnonymizations,
+      {} as StoreSaleHolds,
+      {} as OrderPaymentRequests,
+      {
+        // The unpaid one has a partial payment of $100.00 (ADR-0174).
+        paymentsOf: (ids: readonly string[]) => {
+          asked.push(ids);
+          return Promise.resolve(
+            new Map([[views[0].id, { capturedAmount: mxn(10_000) }]]),
+          );
+        },
+      } as unknown as OrderPayments,
+      {} as TransactionManager,
     );
     const id = newId();
 
     const sales = await ordering.storeSales([id.toUpperCase()]);
 
-    expect(asked).toEqual([[id]]);
+    expect(asked).toEqual([[id], [views[0].id]]);
+    expect(sales.map(({ paidAmount }) => paidAmount.amount)).toEqual([
+      10_000, 39_900, 39_900, 39_900, 39_900, 0, 0, 0,
+    ]);
     expect(sales.map(({ status, payment }) => [status, payment])).toEqual(
       statuses,
     );
@@ -270,8 +299,68 @@ describe('OrderingFacade, for Privacy (UC-IAM-19, ADR-0145)', () => {
       placedAt: DUE,
       paidAt: DUE,
       payment: 'PAID',
+      paidAmount: mxn(39_900),
     });
     expect(await ordering.storeSales([])).toEqual([]);
-    expect(asked).toHaveLength(1);
+    expect(asked).toHaveLength(2);
+  });
+});
+
+describe('OrderingFacade: the sales of a work order (ADR-0174)', () => {
+  it('holds and releases them, and pays each one in a single transaction', async () => {
+    const calls: unknown[] = [];
+    const holds = {
+      hold: (ids: readonly string[]) => {
+        calls.push(['hold', ids]);
+        return Promise.resolve();
+      },
+      release: (ids: readonly string[]) => {
+        calls.push(['release', ids]);
+        return Promise.resolve();
+      },
+    } as unknown as StoreSaleHolds;
+    const payments = {
+      captureManually: (input: unknown) => {
+        calls.push(['capture', input]);
+        return Promise.resolve();
+      },
+    } as unknown as OrderPaymentRequests;
+    const transactions = {
+      run: <T>(work: () => Promise<T>) => {
+        calls.push('transaction');
+        return work();
+      },
+    } as unknown as TransactionManager;
+    const ordering = new OrderingFacade(
+      {} as OrderingQueries,
+      {} as OrderAnonymizations,
+      holds,
+      payments,
+      {} as OrderPayments,
+      transactions,
+    );
+    const [first, second, staffId] = [newId(), newId(), newId()];
+
+    await ordering.holdStoreSales([first]);
+    await ordering.releaseStoreSales([second]);
+    await ordering.payStoreSales({
+      orderIds: [first, second],
+      staffId,
+      reference: 'OT-000001',
+      method: 'CASH',
+      note: null,
+    });
+
+    const capture = (orderId: string) => [
+      'capture',
+      { orderId, staffId, reference: 'OT-000001', method: 'CASH', note: null },
+    ];
+    expect(calls).toEqual([
+      ['hold', [first]],
+      ['release', [second]],
+      'transaction',
+      capture(first),
+      capture(second),
+    ]);
   });
 });

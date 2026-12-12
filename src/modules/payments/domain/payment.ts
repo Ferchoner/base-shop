@@ -1,3 +1,4 @@
+import { AmountOverBalanceError } from './payment-errors.js';
 import {
   type Id,
   InvalidStateTransitionError,
@@ -8,6 +9,15 @@ import {
 export type PaymentId = Id<'Payment'>;
 
 export type RefundId = Id<'Refund'>;
+
+/** What the staff tells of a payment made in the store (UC-PAY-02, ADR-0161, ADR-0163). */
+export interface ManualCollection {
+  readonly reference: string;
+  readonly method: PaymentMethod | null;
+  readonly note: string | null;
+  readonly registeredBy: StaffId;
+  readonly now: Date;
+}
 
 /** An order of Ordering, known here only by its ID (ADR-0005). */
 export type OrderId = Id<'Order'>;
@@ -42,6 +52,11 @@ export type PaymentStatus = (typeof PAYMENT_STATUSES)[number];
 /** A try to collect the payment, as the provider or the staff answered it (`payment_attempts`). */
 export interface PaymentAttempt {
   readonly status: PaymentStatus;
+  /**
+   * What a CAPTURED attempt collected: the whole amount, or a partial payment of a manual one (ADR-0174); `null`
+   * for an attempt that collected nothing.
+   */
+  readonly amount: Money | null;
   /** The receipt of the store, for a manual payment. */
   readonly providerReference: string | null;
   /** How the store collected a manual payment; `null` for a provider, or when the staff did not say (ADR-0161). */
@@ -137,6 +152,7 @@ export class Payment {
     });
     payment.attempt({
       status: 'PENDING',
+      amount: null,
       providerReference: null,
       method: null,
       failureCode: null,
@@ -172,6 +188,11 @@ export class Payment {
     return this.state.amount;
   }
 
+  /** What is still to collect: the amount less what partial payments already collected (ADR-0174). */
+  get balance(): Money {
+    return this.state.amount.subtract(this.state.capturedAmount);
+  }
+
   get snapshot(): PaymentSnapshot {
     return this.state;
   }
@@ -196,33 +217,50 @@ export class Payment {
   }
 
   /**
-   * The staff registers a payment made in the store (UC-PAY-02, ADR-0055): the whole amount is captured, with
-   * the receipt of the store, how it was collected (ADR-0161), the note of the staff (ADR-0163) and who registered
-   * it.
+   * The staff registers a payment made in the store (UC-PAY-02, ADR-0055): what is still to collect is captured,
+   * with the receipt of the store, how it was collected (ADR-0161), the note of the staff (ADR-0163) and who
+   * registered it. After partial payments, that is the balance (ADR-0174).
    *
    * @throws InvalidStateTransitionError unless it is a pending manual payment.
    */
-  captureManually(input: {
-    reference: string;
-    method: PaymentMethod | null;
-    note: string | null;
-    registeredBy: StaffId;
-    now: Date;
-  }): void {
+  captureManually(input: ManualCollection): void {
+    this.collectManually({ ...input, amount: this.balance });
+  }
+
+  /**
+   * The staff registers a partial payment made in the store (ADR-0174): it collects part of the balance, or all of
+   * it. The payment stays PENDING, with what it collected so far in `capturedAmount`, until the last one captures
+   * it.
+   *
+   * @returns whether this one captured the payment.
+   * @throws InvalidStateTransitionError unless it is a pending manual payment; InvalidValueError for an amount that
+   *   is not above zero; AmountOverBalanceError for one over the balance.
+   */
+  collectManually(input: ManualCollection & { amount: Money }): boolean {
     if (this.state.provider !== 'MANUAL' || this.state.status !== 'PENDING') {
       throw new InvalidStateTransitionError(
         this.state.status,
         `capture a ${this.state.provider} payment by hand`,
       );
     }
+    if (!input.amount.greaterThan(Money.zero(input.amount.currency))) {
+      throw new InvalidValueError(
+        'A partial payment needs an amount above zero',
+      );
+    }
+    if (input.amount.greaterThan(this.balance)) {
+      throw new AmountOverBalanceError(this.balance);
+    }
+    const capturedAmount = this.state.capturedAmount.add(input.amount);
+    const complete = capturedAmount.equals(this.state.amount);
     this.state = {
       ...this.state,
-      status: 'CAPTURED',
-      capturedAmount: this.state.amount,
-      capturedAt: input.now,
+      capturedAmount,
+      ...(complete ? { status: 'CAPTURED', capturedAt: input.now } : {}),
     };
     this.attempt({
       status: 'CAPTURED',
+      amount: input.amount,
       providerReference: input.reference,
       method: input.method,
       failureCode: null,
@@ -230,6 +268,18 @@ export class Payment {
       note: input.note,
       createdAt: input.now,
     });
+    return complete;
+  }
+
+  /**
+   * Whether partial payments collected part of it (ADR-0174): it is pending, or was cancelled before it was
+   * collected in full, and the store holds what they collected.
+   */
+  get hasPartialPayments(): boolean {
+    return (
+      (this.state.status === 'PENDING' || this.state.status === 'CANCELLED') &&
+      !this.state.capturedAmount.isZero()
+    );
   }
 
   /**
@@ -240,20 +290,24 @@ export class Payment {
    */
   cancelIfPending(): boolean {
     if (this.state.status !== 'PENDING') return false;
+    // With partial payments, the store keeps what they collected: `capturedAmount` stays (ADR-0174).
     this.state = { ...this.state, status: 'CANCELLED' };
     this.changed = true;
     return true;
   }
 
   /**
-   * Starts the full refund of a captured payment, because its order was cancelled (UC-PAY-03, ADR-0051).
+   * Starts the full refund of a captured payment, because its order was cancelled (UC-PAY-03, ADR-0051); or of the
+   * partial payments of a cancelled one, when the staff chose to give them back (ADR-0174).
    *
    * @returns false, changing nothing, when a refund is already pending or completed (BR-PAY-14).
-   * @throws InvalidStateTransitionError unless the payment was captured.
+   * @throws InvalidStateTransitionError unless the payment was captured, or cancelled with partial payments.
    */
   startRefund(id: RefundId, now: Date): boolean {
     if (this.activeRefund() !== undefined) return false;
-    if (this.state.status !== 'CAPTURED') {
+    const deposits =
+      this.state.status === 'CANCELLED' && this.hasPartialPayments;
+    if (this.state.status !== 'CAPTURED' && !deposits) {
       throw new InvalidStateTransitionError(
         this.state.status,
         'start a refund',

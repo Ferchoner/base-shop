@@ -508,12 +508,25 @@ export class PaymentsFacadeOrderPayments extends OrderPayments {
     return this.payments.captureManually(requestOf(order), input);
   }
 
+  collectPartially(
+    order: Order,
+    input: {
+      amount: Money;
+      reference: string;
+      method: PaymentMethod | null;
+      note: string | null;
+      registeredBy: StaffId;
+    },
+  ): Promise<boolean> {
+    return this.payments.collectPartially(requestOf(order), input);
+  }
+
   startRefund(orderId: OrderId): Promise<void> {
     return this.payments.startRefund(orderId);
   }
 
-  cancelPending(orderId: OrderId): Promise<void> {
-    return this.payments.cancelPending(orderId);
+  cancelPending(orderId: OrderId, refundDeposits: boolean): Promise<void> {
+    return this.payments.cancelPending(orderId, refundDeposits);
   }
 
   async movementsBetween(
@@ -580,6 +593,7 @@ function toOrderPayment(payment: PaymentView): OrderPayment {
     capturedAt: payment.capturedAt,
     method: payment.method,
     note: payment.note,
+    collections: payment.collections.map((collection) => ({ ...collection })),
     refunds: payment.refunds.map(
       ({ id, amount, status, note, createdAt, completedAt }) => ({
         id,

@@ -325,6 +325,136 @@ describe('PaymentsFacade: a payment made in the store (UC-PAY-02)', () => {
   });
 });
 
+describe('PaymentsFacade: partial payments in the store (ADR-0174)', () => {
+  const collect = (facade: PaymentsFacade, amount: number) =>
+    facade.collectPartially(order, {
+      amount: Money.of(amount, 'MXN'),
+      reference: `Abono ${amount}`,
+      method: 'CASH',
+      note: 'Anticipo',
+      registeredBy: staff,
+    });
+
+  /** A manual payment with a partial payment of $50.00, as saved. */
+  function deposited(): Payment {
+    const payment = existing('MANUAL');
+    payment.collectManually({
+      amount: Money.of(5_000, 'MXN'),
+      reference: 'Abono 5000',
+      method: 'CASH',
+      note: null,
+      registeredBy: staff,
+      now: NOW,
+    });
+    return Payment.restore(payment.snapshot);
+  }
+
+  it('creates the payment, keeps it pending and audits the partial payment, publishing nothing', async () => {
+    const { facade, payments, published, audited } = setUp();
+
+    expect(await collect(facade, 5_000)).toBe(false);
+
+    const [payment] = payments.inserted;
+    expect(payment.snapshot).toMatchObject({
+      status: 'PENDING',
+      capturedAmount: Money.of(5_000, 'MXN'),
+    });
+    expect(audited).toEqual([
+      {
+        action: 'payments.partial-payment',
+        resource: { type: 'payment', id: payment.id },
+        changes: {
+          capturedAmount: { from: 0, to: 5_000 },
+          method: { from: null, to: 'CASH' },
+        },
+        reason: 'Anticipo',
+      },
+    ]);
+    expect(published).toEqual([]);
+  });
+
+  it('publishes PaymentCaptured for the total with the one that completes it', async () => {
+    const { facade, payments, published, audited } = setUp({
+      existing: deposited(),
+    });
+
+    expect(await collect(facade, 14_900)).toBe(true);
+
+    expect(payments.saved[0].status).toBe('CAPTURED');
+    expect(audited[0]?.changes).toEqual({
+      status: { from: 'PENDING', to: 'CAPTURED' },
+      capturedAmount: { from: 5_000, to: 19_900 },
+      method: { from: null, to: 'CASH' },
+    });
+    expect(published).toEqual([
+      expect.objectContaining({
+        eventType: 'PaymentCaptured',
+        orderId: order.orderId,
+        amount: order.amount,
+      }),
+    ]);
+  });
+
+  it('captures the balance when the staff registers the payment after a partial one', async () => {
+    const { facade, payments, published } = setUp({ existing: deposited() });
+
+    await facade.captureManually(order, {
+      reference: 'Resto',
+      method: 'TRANSFER',
+      note: null,
+      registeredBy: staff,
+    });
+
+    expect(payments.saved[0].newAttempts).toEqual([
+      expect.objectContaining({
+        status: 'CAPTURED',
+        amount: Money.of(14_900, 'MXN'),
+      }),
+    ]);
+    expect(published).toHaveLength(1);
+  });
+
+  it('answers 403 when manual payments are off, writing nothing', async () => {
+    const off = setUp({ manual: false });
+
+    await expect(collect(off.facade, 5_000)).rejects.toThrow(
+      ManualPaymentsDisabledError,
+    );
+    expect([off.payments.inserted, off.audited]).toEqual([[], []]);
+  });
+
+  it('keeps the partial payments of a cancelled payment, or starts their refund when asked', async () => {
+    const kept = setUp({ existing: deposited() });
+    const refunded = setUp({ existing: deposited() });
+
+    await kept.facade.cancelPending(order.orderId, false);
+    await refunded.facade.cancelPending(order.orderId, true);
+
+    expect(kept.payments.saved[0].snapshot).toMatchObject({
+      status: 'CANCELLED',
+      capturedAmount: Money.of(5_000, 'MXN'),
+      refunds: [],
+    });
+    expect(refunded.payments.saved[0].touchedRefunds).toEqual([
+      expect.objectContaining({
+        status: 'PENDING',
+        amount: Money.of(5_000, 'MXN'),
+      }),
+    ]);
+  });
+
+  it('starts no refund of a cancelled payment that collected nothing', async () => {
+    const { facade, payments } = setUp({ existing: existing('MANUAL') });
+
+    await facade.cancelPending(order.orderId, true);
+
+    expect(payments.saved[0].snapshot).toMatchObject({
+      status: 'CANCELLED',
+      refunds: [],
+    });
+  });
+});
+
 describe('PaymentsFacade: refunds (UC-PAY-03 and 06, ADR-0135)', () => {
   /** A captured manual payment with a refund pending, at version 2. */
   function refunding(): Payment {

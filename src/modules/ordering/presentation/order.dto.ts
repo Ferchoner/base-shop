@@ -317,6 +317,27 @@ export class OrderRefundDto {
   completedAt: Date | null;
 }
 
+/** Money a manual payment collected: all of it at once, or one partial payment (ADR-0174). */
+export class OrderPaymentCollectionDto {
+  @ApiProperty({ type: () => MoneyDto })
+  amount: MoneyDto;
+
+  @ApiProperty({
+    enum: PAYMENT_METHODS,
+    nullable: true,
+    description:
+      'Cómo se cobró: `CASH`, `CARD_TERMINAL` o `TRANSFER`; `null` si el staff no lo dijo (ADR-0161).',
+  })
+  method: PaymentMethod | null;
+
+  /** Comprobante de la tienda. */
+  @ApiProperty({ type: String, nullable: true })
+  reference: string | null;
+
+  @ApiProperty({ type: String, format: 'date-time' })
+  collectedAt: Date;
+}
+
 /** The payment of an order, as the staff sees it (API_SPEC.md §8.9). */
 export class AdminOrderPaymentDto extends OrderPaymentDto {
   @ApiProperty({ format: 'uuid' })
@@ -325,7 +346,10 @@ export class AdminOrderPaymentDto extends OrderPaymentDto {
   @ApiProperty({ type: () => MoneyDto, description: 'El total de la orden.' })
   amount: MoneyDto;
 
-  /** Lo cobrado; 0 mientras no se cobra. */
+  /**
+   * Lo cobrado: 0 mientras no se cobra. Con abonos, lo que suman mientras el pago sigue `PENDING`, y lo que la
+   * tienda retuvo o devuelve si se canceló (ADR-0174).
+   */
   @ApiProperty({ type: () => MoneyDto })
   capturedAmount: MoneyDto;
 
@@ -352,6 +376,13 @@ export class AdminOrderPaymentDto extends OrderPaymentDto {
       'La nota que el staff escribió al registrar el pago manual (ADR-0163); `null` sin ella, o si no se ha cobrado así. La anonimización la conserva, así que no lleva datos sensibles.',
   })
   note: string | null;
+
+  /**
+   * Lo que cobró, del más antiguo al más reciente: un cobro por el total, o sus abonos y el que lo completó
+   * (ADR-0174). Vacío mientras no se cobra nada.
+   */
+  @ApiProperty({ type: () => [OrderPaymentCollectionDto] })
+  collections: OrderPaymentCollectionDto[];
 
   /** Sus reembolsos, del más antiguo al más reciente. */
   @ApiProperty({ type: () => [OrderRefundDto] })
