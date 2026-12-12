@@ -9,6 +9,7 @@ import type { OrderPaymentRequests } from './order-payment-requests.use-case.js'
 import { OrderingFacade } from './ordering.facade.js';
 import type { OrderingQueries, OrderView } from './ordering.queries.js';
 import type { StoreSaleHolds } from './store-sale-holds.use-case.js';
+import type { OrderPayments } from './payment-ports.js';
 
 const mxn = (amount: number) => Money.of(amount, 'MXN');
 const DUE = new Date('2026-10-02T18:20:00.000Z');
@@ -89,6 +90,7 @@ function facade(
       anonymizations,
       {} as StoreSaleHolds,
       {} as OrderPaymentRequests,
+      {} as OrderPayments,
       {} as TransactionManager,
     ),
     asked,
@@ -266,13 +268,25 @@ describe('OrderingFacade, for Privacy (UC-IAM-19, ADR-0145)', () => {
       {} as OrderAnonymizations,
       {} as StoreSaleHolds,
       {} as OrderPaymentRequests,
+      {
+        // The unpaid one has a partial payment of $100.00 (ADR-0174).
+        paymentsOf: (ids: readonly string[]) => {
+          asked.push(ids);
+          return Promise.resolve(
+            new Map([[views[0].id, { capturedAmount: mxn(10_000) }]]),
+          );
+        },
+      } as unknown as OrderPayments,
       {} as TransactionManager,
     );
     const id = newId();
 
     const sales = await ordering.storeSales([id.toUpperCase()]);
 
-    expect(asked).toEqual([[id]]);
+    expect(asked).toEqual([[id], [views[0].id]]);
+    expect(sales.map(({ paidAmount }) => paidAmount.amount)).toEqual([
+      10_000, 39_900, 39_900, 39_900, 39_900, 0, 0, 0,
+    ]);
     expect(sales.map(({ status, payment }) => [status, payment])).toEqual(
       statuses,
     );
@@ -285,9 +299,10 @@ describe('OrderingFacade, for Privacy (UC-IAM-19, ADR-0145)', () => {
       placedAt: DUE,
       paidAt: DUE,
       payment: 'PAID',
+      paidAmount: mxn(39_900),
     });
     expect(await ordering.storeSales([])).toEqual([]);
-    expect(asked).toHaveLength(1);
+    expect(asked).toHaveLength(2);
   });
 });
 
@@ -321,6 +336,7 @@ describe('OrderingFacade: the sales of a work order (ADR-0174)', () => {
       {} as OrderAnonymizations,
       holds,
       payments,
+      {} as OrderPayments,
       transactions,
     );
     const [first, second, staffId] = [newId(), newId(), newId()];

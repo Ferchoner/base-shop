@@ -5586,15 +5586,21 @@ Reemplazada parcialmente por ADR-0002 y ADR-0013 (2026-09-24). Sigue vigente par
     - una venta ligada que espera su pago queda apartada (`heldAt` en la orden) mientras la orden de trabajo está abierta: no vence, y se puede colocar al recibir el equipo. Al desligarla, o al entregar o cancelar la orden de trabajo, vuelve a esperar su pago el tiempo de una reserva nueva y después vence. Las ventas ligadas a órdenes de trabajo abiertas al migrar quedan apartadas;
     - `POST /v1/admin/work-orders/{workOrderId}/sales/payment`, con `work-orders.manage` y `payments.manage`, registra el pago en tienda de todas las ventas que esperan su pago, con un comprobante, un método y una nota, todas o ninguna, con la versión leída de la orden de trabajo. Cada venta sigue el flujo de su pago en segundo plano, como al cobrarla sola;
     - el backoffice cobra, entrega las ventas y marca la orden de trabajo entregada en una sola ventana, con una casilla activada por defecto para lo último.
-  - **Abonos (T-198),** en Payments y Ordering, la base de los apartados: una venta de mostrador sin pagar acepta pagos parciales hasta su total, cada uno con su monto, comprobante, método, nota, quién y cuándo. Con el último, el pago queda capturado y la venta sigue su flujo de siempre. Sin anticipo mínimo; una venta con abono no vence; el corte cuenta cada abono el día en que se cobró, por su método; y al cancelar una venta con abonos, el staff decide si se devuelven o se quedan. Cobrar al entregar cobra el saldo de cada venta.
+  - **Abonos (T-198),** en Payments y Ordering, la base de los apartados: una venta de mostrador sin pagar acepta pagos parciales hasta su total, cada uno con su monto, comprobante, método, nota, quién y cuándo. Con el último, el pago queda capturado y la venta sigue su flujo de siempre. Sin anticipo mínimo; una venta con abono no vence; el corte cuenta cada abono el día en que se cobró, por su método; y al cancelar una venta con abonos, el staff decide si se devuelven o se quedan. Cobrar al entregar cobra el saldo de cada venta. Cómo quedó (UC-PAY-09, BR-PAY-15 y 16, §16.7):
+    - cada abono es un intento CAPTURED del pago con su monto (`payment_attempts.amount`); el pago sigue PENDING con lo abonado en `capturedAmount` hasta completar el total, sin estado nuevo. `manual-capture` cobra el saldo;
+    - `POST /v1/admin/orders/{orderId}/partial-payments`, con `payments.manage` e `Idempotency-Key`, solo para órdenes `IN_STORE` en PENDING_PAYMENT; responde `AdminOrder` con `payment.collections`. El primer abono aparta la venta (`heldAt`), y soltarla de una orden de trabajo no la suelta;
+    - el corte de caja lee los cobros por intento, así que cada abono cuenta el día en que entró; el reembolso de abonos de varias formas cuenta una vez por forma;
+    - al cancelar, `refundDeposits` es obligatorio con abonos y exige `payments.manage`, porque decide sobre dinero: `true` inicia el reembolso de lo abonado y la orden espera a REFUNDED como una pagada (una cancelada sin concluir espera su reembolso); `false` deja el pago CANCELLED con lo abonado y la orden concluye;
+    - la orden de trabajo muestra `paidAmount` por venta, y sus totales cuentan lo abonado.
 - **Alternativas consideradas:**
   - **Que el backoffice cobre venta por venta:** sin cambios en la API, pero un cobro a medias deja unas ventas pagadas y otras no.
   - **Que la orden de trabajo cobre por sí misma:** duplica el pago, el ticket y el corte, que ya resuelve la venta de mostrador (ADR-0165).
   - **Que una venta ligada no venza nunca:** una venta olvidada en una orden de trabajo entregada apartaría su stock para siempre.
   - **Seguir con una venta de anticipo y otra con el resto:** funciona hoy, pero parte el servicio en dos tickets y no sirve para apartar un producto.
 - **Consecuencias:**
-  - Cambios compatibles en `/v1`: una ruta, un campo (`heldAt`) y una columna (`orders.held_at`). Por eso es una versión menor (ADR-0159).
+  - Cambios compatibles en `/v1`: dos rutas, los campos `heldAt`, `payment.collections`, `attempts[].amount`, `sales[].paidAmount` y el opcional `refundDeposits`, y las columnas `orders.held_at` y `payment_attempts.amount`. Por eso es una versión menor (ADR-0159). `refundDeposits` solo es obligatorio en ventas con abonos, que antes no existían.
+  - Un abono registrado con un error se corrige cancelando la venta y devolviendo lo abonado: no hay forma de anular un abono.
   - Una venta apartada no tiene `paymentDueAt` mientras lo está.
   - La 1.14 queda para el plazo de los apartados, la compra de usados y las consignas, sobre los abonos.
-- **Revisar si:** la tienda quiere un anticipo mínimo, un plazo para las ventas con abono, o cobrar una orden de trabajo sin venta.
-- **Estado:** Aceptada (decidida por el usuario el 2026-12-12). T-184 implementada; T-198 por hacer.
+- **Revisar si:** la tienda quiere un anticipo mínimo, un plazo para las ventas con abono, anular un abono mal registrado, o cobrar una orden de trabajo sin venta.
+- **Estado:** Aceptada (decidida por el usuario el 2026-12-12). T-184 y T-198 implementadas.

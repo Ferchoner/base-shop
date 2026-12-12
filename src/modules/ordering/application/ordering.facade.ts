@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import {
-  type Money,
+  Money,
   toId,
   TransactionManager,
 } from '../../../shared-kernel/index.js';
@@ -12,7 +12,7 @@ import {
 } from './order-anonymizations.use-case.js';
 import { OrderPaymentRequests } from './order-payment-requests.use-case.js';
 import { OrderingQueries } from './ordering.queries.js';
-import type { PaymentMethod } from './payment-ports.js';
+import { OrderPayments, type PaymentMethod } from './payment-ports.js';
 import { StoreSaleHolds } from './store-sale-holds.use-case.js';
 
 /** A line of an order, as its emails show it. */
@@ -93,6 +93,11 @@ export interface StoreSale {
   readonly placedAt: Date;
   readonly paidAt: Date | null;
   readonly payment: StoreSalePayment;
+  /**
+   * What the store collected of it: its total once paid; what its partial payments collected while it waits for its
+   * payment (ADR-0174); nothing otherwise.
+   */
+  readonly paidAmount: Money;
 }
 
 const PAID_STATUSES: readonly OrderStatus[] = [
@@ -114,6 +119,7 @@ export class OrderingFacade {
     private readonly anonymizations: OrderAnonymizations,
     private readonly holds: StoreSaleHolds,
     private readonly paymentRequests: OrderPaymentRequests,
+    private readonly payments: OrderPayments,
     private readonly transactions: TransactionManager,
   ) {}
 
@@ -150,20 +156,37 @@ export class OrderingFacade {
     const views = await this.queries.storeOrders(
       orderIds.map((id) => toId<'Order'>(id)),
     );
-    return views.map((view) => ({
-      orderId: view.id,
-      publicCode: formatPublicCode(view.publicCode),
-      orderNumber: view.orderNumber,
-      status: view.status,
-      grandTotal: view.totals.grandTotal,
-      placedAt: view.placedAt,
-      paidAt: view.paidAt,
-      payment: PAID_STATUSES.includes(view.status)
+    const pending = views
+      .filter(({ status }) => status === 'PENDING_PAYMENT')
+      .map(({ id }) => id);
+    const deposits =
+      pending.length === 0
+        ? new Map<string, { readonly capturedAmount: Money }>()
+        : await this.payments.paymentsOf(pending);
+    return views.map((view) => {
+      const payment: StoreSalePayment = PAID_STATUSES.includes(view.status)
         ? 'PAID'
         : view.status === 'PENDING_PAYMENT'
           ? 'PENDING'
-          : 'NONE',
-    }));
+          : 'NONE';
+      const zero = Money.zero(view.totals.grandTotal.currency);
+      return {
+        orderId: view.id,
+        publicCode: formatPublicCode(view.publicCode),
+        orderNumber: view.orderNumber,
+        status: view.status,
+        grandTotal: view.totals.grandTotal,
+        placedAt: view.placedAt,
+        paidAt: view.paidAt,
+        payment,
+        paidAmount:
+          payment === 'PAID'
+            ? view.totals.grandTotal
+            : payment === 'PENDING'
+              ? (deposits.get(view.id)?.capturedAmount ?? zero)
+              : zero,
+      };
+    });
   }
 
   /**

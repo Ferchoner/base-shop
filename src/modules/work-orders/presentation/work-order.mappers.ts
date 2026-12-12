@@ -60,6 +60,7 @@ export function toWorkOrderDto(view: WorkOrderDetail): WorkOrderDto {
       status: sale.status,
       paid: sale.payment === 'PAID',
       grandTotal: toMoneyDto(sale.grandTotal),
+      paidAmount: toMoneyDto(sale.paidAmount),
       placedAt: sale.placedAt,
       paidAt: sale.paidAt,
       linkedBy: sale.linkedBy,

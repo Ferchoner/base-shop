@@ -20,7 +20,7 @@ import {
   type PaymentSortField,
   type PaymentView,
 } from '../application/payments.queries.js';
-import type { OrderId, PaymentId } from '../domain/payment.js';
+import type { OrderId, PaymentId, PaymentMethod } from '../domain/payment.js';
 
 const PAYMENT_FIELDS = {
   include: {
@@ -55,11 +55,16 @@ export class PrismaPaymentsQueries extends PaymentsQueries {
 
   async movementsBetween(from: Date, to: Date): Promise<PaymentMovements> {
     const captured = PAYMENT_FIELDS.include.attempts;
-    const [payments, refunds] = await Promise.all([
-      this.txHost.tx.payment.findMany({
-        where: { capturedAt: { gte: from, lt: to } },
-        include: { attempts: captured },
-        orderBy: [{ capturedAt: 'asc' }, { id: 'asc' }],
+    const [attempts, refunds] = await Promise.all([
+      // Each captured attempt is money in: a whole payment, or a partial payment of a manual one (ADR-0174).
+      this.txHost.tx.paymentAttempt.findMany({
+        where: { status: 'CAPTURED', createdAt: { gte: from, lt: to } },
+        include: {
+          payment: {
+            select: { orderId: true, provider: true, currency: true },
+          },
+        },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
       }),
       this.txHost.tx.refund.findMany({
         where: { status: 'COMPLETED', completedAt: { gte: from, lt: to } },
@@ -68,26 +73,27 @@ export class PrismaPaymentsQueries extends PaymentsQueries {
       }),
     ]);
     return {
-      captures: payments.map((row) => {
-        const attempt = capturedAttempt(row.attempts);
-        return {
-          orderId: toId<'Order'>(row.orderId),
-          provider: row.provider,
-          method: attempt?.method ?? null,
-          amount: Money.of(row.capturedAmount, row.currency as Currency),
-          // The query takes only captured payments.
-          capturedAt: row.capturedAt!,
-          registeredBy: attempt?.registeredBy ?? null,
-        };
-      }),
-      refunds: refunds.map((row) => ({
-        orderId: toId<'Order'>(row.payment.orderId),
-        amount: Money.of(row.amount, row.payment.currency as Currency),
-        // The query takes only completed refunds.
-        completedAt: row.completedAt!,
-        registeredBy: row.registeredBy,
-        paymentMethod: capturedAttempt(row.payment.attempts)?.method ?? null,
+      captures: attempts.map((attempt) => ({
+        orderId: toId<'Order'>(attempt.payment.orderId),
+        provider: attempt.payment.provider,
+        method: attempt.method,
+        // A captured attempt always collected some (payment_attempts_amount_check).
+        amount: Money.of(attempt.amount!, attempt.payment.currency as Currency),
+        capturedAt: attempt.createdAt,
+        registeredBy: attempt.registeredBy,
       })),
+      refunds: refunds.flatMap((row) =>
+        refundByMethod(row.amount, row.payment.attempts).map(
+          ({ method, amount }) => ({
+            orderId: toId<'Order'>(row.payment.orderId),
+            amount: Money.of(amount, row.payment.currency as Currency),
+            // The query takes only completed refunds.
+            completedAt: row.completedAt!,
+            registeredBy: row.registeredBy,
+            paymentMethod: method,
+          }),
+        ),
+      ),
     };
   }
 
@@ -144,7 +150,35 @@ export class PrismaPaymentsQueries extends PaymentsQueries {
   }
 }
 
-/** The attempt that captured a payment: its method, note and staff member (ADR-0161). */
+/**
+ * A refund gives back the whole captured amount (BR-PAY-11): split by how its partial payments came in, so each
+ * part leaves the drawer it entered (ADR-0174). A payment captured at once has one part.
+ */
+function refundByMethod(
+  amount: number,
+  attempts: readonly {
+    readonly status: string;
+    readonly method: PaymentMethod | null;
+    readonly amount: number | null;
+  }[],
+): { method: PaymentMethod | null; amount: number }[] {
+  const parts = new Map<PaymentMethod | null, number>();
+  for (const attempt of attempts) {
+    if (attempt.status !== 'CAPTURED' || attempt.amount === null) continue;
+    parts.set(
+      attempt.method,
+      (parts.get(attempt.method) ?? 0) + attempt.amount,
+    );
+  }
+  const total = [...parts.values()].reduce((sum, part) => sum + part, 0);
+  // Not split when the parts do not add up to the refund, which does not happen.
+  if (parts.size <= 1 || total !== amount) {
+    return [{ method: capturedAttempt(attempts)?.method ?? null, amount }];
+  }
+  return [...parts].map(([method, part]) => ({ method, amount: part }));
+}
+
+/** The last attempt that captured a payment, or a part of it: its method, note and staff member (ADR-0161). */
 function capturedAttempt<Attempt extends { readonly status: string }>(
   attempts: readonly Attempt[],
 ): Attempt | undefined {
@@ -165,6 +199,18 @@ function toPaymentView(row: PaymentRow): PaymentView {
     capturedAt: row.capturedAt,
     method: captured?.method ?? null,
     note: captured?.note ?? null,
+    collections: row.attempts.flatMap((attempt) =>
+      attempt.status === 'CAPTURED' && attempt.amount !== null
+        ? [
+            {
+              amount: money(attempt.amount),
+              method: attempt.method,
+              reference: attempt.providerReference,
+              collectedAt: attempt.createdAt,
+            },
+          ]
+        : [],
+    ),
     refunds: row.refunds.map((refund) => ({
       id: refund.id,
       amount: money(refund.amount),
@@ -185,6 +231,10 @@ function toAdminPaymentView(row: PaymentRow): AdminPaymentView {
     providerPaymentId: row.providerPaymentId,
     attempts: row.attempts.map((attempt) => ({
       status: attempt.status,
+      amount:
+        attempt.amount === null
+          ? null
+          : Money.of(attempt.amount, row.currency as Currency),
       providerReference: attempt.providerReference,
       method: attempt.method,
       failureCode: attempt.failureCode,

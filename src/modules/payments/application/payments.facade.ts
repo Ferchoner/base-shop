@@ -37,6 +37,7 @@ import {
 
 export type {
   CaptureMovement,
+  CollectionView,
   PaymentMovements,
   PaymentView,
   RefundMovement,
@@ -80,6 +81,14 @@ export interface PaymentCaptured extends DomainEvent<'PaymentCaptured'> {
   readonly paymentId: PaymentId;
   readonly orderId: OrderId;
   readonly amount: Money;
+}
+
+/** A payment made in the store, as the staff registers it (ADR-0161, ADR-0163). */
+export interface ManualCollectionRequest {
+  readonly reference: string;
+  readonly method: PaymentMethod | null;
+  readonly note: string | null;
+  readonly registeredBy: StaffId;
 }
 
 const PAY_IN_STORE_INSTRUCTIONS =
@@ -170,22 +179,44 @@ export class PaymentsFacade {
   }
 
   /**
-   * Registers a payment made in the store for the total of the order (UC-PAY-02, ADR-0055), with how the store
-   * collected it (ADR-0161), creating the payment when the customer never started it, and publishes
-   * `PaymentCaptured` (BR-PAY-10). Audited, with the note as its reason.
+   * Registers a payment made in the store for what is still to collect of the order (UC-PAY-02, ADR-0055): its
+   * total, or its balance after partial payments (ADR-0174), with how the store collected it (ADR-0161), creating
+   * the payment when the customer never started it, and publishes `PaymentCaptured` (BR-PAY-10). Audited, with the
+   * note as its reason.
    *
    * @throws ManualPaymentsDisabledError; InvalidStateTransitionError when the payment is not a pending manual
    *   one, such as one already captured.
    */
   async captureManually(
     order: PaymentRequest,
-    input: {
-      reference: string;
-      method: PaymentMethod | null;
-      note: string | null;
-      registeredBy: StaffId;
-    },
+    input: ManualCollectionRequest,
   ): Promise<void> {
+    await this.collect(order, input, null);
+  }
+
+  /**
+   * Registers a partial payment made in the store (ADR-0174): part of what is still to collect of the order, or all
+   * of it, creating the payment when it was never started. The payment stays pending until the partial payments add
+   * up to the total; the one that completes it publishes `PaymentCaptured`, like a capture. Audited as
+   * `payments.partial-payment`, with the note as its reason.
+   *
+   * @returns whether this one captured the payment.
+   * @throws ManualPaymentsDisabledError; InvalidStateTransitionError when the payment is not a pending manual one;
+   *   InvalidValueError for an amount that is not above zero; AmountOverBalanceError for one over the balance.
+   */
+  collectPartially(
+    order: PaymentRequest,
+    input: ManualCollectionRequest & { amount: Money },
+  ): Promise<boolean> {
+    return this.collect(order, input, input.amount);
+  }
+
+  /** A capture, for the balance, when `amount` is `null`; a partial payment otherwise. */
+  private async collect(
+    order: PaymentRequest,
+    input: ManualCollectionRequest,
+    amount: Money | null,
+  ): Promise<boolean> {
     await this.assertManualPaymentsEnabled();
     return this.transactions.run(async () => {
       const now = this.clock.now();
@@ -200,35 +231,58 @@ export class PaymentsFacade {
           amount: order.amount,
           now,
         });
-      const before = payment.status;
-      payment.captureManually({
+      const before = {
+        status: payment.status,
+        capturedAmount: payment.snapshot.capturedAmount.amount,
+      };
+      const collection = {
         reference: input.reference,
         method: input.method,
         note: input.note,
         registeredBy: input.registeredBy,
         now,
-      });
+      };
+      const captured =
+        amount === null
+          ? (payment.captureManually(collection), true)
+          : payment.collectManually({ ...collection, amount });
       if (existing === null) {
         await this.payments.insert(payment, now);
       } else {
         await this.payments.save(payment, now);
       }
       await this.audit.record({
-        action: 'payments.manual-capture',
+        action:
+          amount === null
+            ? 'payments.manual-capture'
+            : 'payments.partial-payment',
         resource: { type: 'payment', id: payment.id },
-        changes: changesBetween(
-          { status: before, method: null },
-          { status: payment.status, method: input.method },
-        ),
+        changes:
+          amount === null
+            ? changesBetween(
+                { status: before.status, method: null },
+                { status: payment.status, method: input.method },
+              )
+            : changesBetween(
+                { ...before, method: null },
+                {
+                  status: payment.status,
+                  capturedAmount: payment.snapshot.capturedAmount.amount,
+                  method: input.method,
+                },
+              ),
         ...(input.note === null ? {} : { reason: input.note }),
       });
-      const captured: PaymentCaptured = {
-        ...eventMetadata('PaymentCaptured', now),
-        paymentId: payment.id,
-        orderId: payment.orderId,
-        amount: payment.amount,
-      };
-      this.events.publish(captured);
+      if (captured) {
+        const event: PaymentCaptured = {
+          ...eventMetadata('PaymentCaptured', now),
+          paymentId: payment.id,
+          orderId: payment.orderId,
+          amount: payment.amount,
+        };
+        this.events.publish(event);
+      }
+      return captured;
     });
   }
 
@@ -252,13 +306,19 @@ export class PaymentsFacade {
     });
   }
 
-  /** Cancels the pending payment of an order cancelled before it was paid (ADR-0135); nothing else changes. */
-  cancelPending(orderId: string): Promise<void> {
+  /**
+   * Cancels the pending payment of an order cancelled before it was paid (ADR-0135). What its partial payments
+   * collected is kept, or, with `refundDeposits`, its refund starts in the same transaction (ADR-0174).
+   */
+  cancelPending(orderId: string, refundDeposits = false): Promise<void> {
     return this.transactions.run(async () => {
       const payment = await this.payments.findByOrder(toId<'Order'>(orderId));
-      if (payment?.cancelIfPending()) {
-        await this.payments.save(payment, this.clock.now());
+      if (!payment?.cancelIfPending()) return;
+      const now = this.clock.now();
+      if (refundDeposits && payment.hasPartialPayments) {
+        payment.startRefund(newId<'Refund'>(), now);
       }
+      await this.payments.save(payment, now);
     });
   }
 

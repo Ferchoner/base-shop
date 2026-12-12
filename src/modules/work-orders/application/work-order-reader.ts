@@ -17,9 +17,9 @@ export interface LinkedSaleView extends StoreSale {
 /** A work order with its sales as they are now, and what they paid and still owe (UC-WRK-05). */
 export interface WorkOrderDetail extends Omit<WorkOrderView, 'sales'> {
   readonly sales: readonly LinkedSaleView[];
-  /** The total of the paid sales. */
+  /** What the store collected of its sales: the paid ones, and the partial payments of the others (ADR-0174). */
   readonly paidTotal: Money;
-  /** The total of the sales that wait for their payment. */
+  /** What the sales that wait for their payment still owe. */
   readonly unpaidTotal: Money;
 }
 
@@ -56,15 +56,17 @@ export class WorkOrderReader {
       linkedBy,
       linkedAt,
     }));
-    const totalOf = (payment: StoreSale['payment']) =>
-      sales
-        .filter((sale) => sale.payment === payment)
-        .reduce((total, sale) => total.add(sale.grandTotal), Money.zero('MXN'));
+    const sum = (amounts: readonly Money[]) =>
+      amounts.reduce((total, amount) => total.add(amount), Money.zero('MXN'));
     return {
       ...view,
       sales,
-      paidTotal: totalOf('PAID'),
-      unpaidTotal: totalOf('PENDING'),
+      paidTotal: sum(sales.map(({ paidAmount }) => paidAmount)),
+      unpaidTotal: sum(
+        sales
+          .filter(({ payment }) => payment === 'PENDING')
+          .map(({ grandTotal, paidAmount }) => grandTotal.subtract(paidAmount)),
+      ),
     };
   }
 

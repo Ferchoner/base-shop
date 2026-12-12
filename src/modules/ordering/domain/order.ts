@@ -620,22 +620,34 @@ export class Order {
   /**
    * Cancels an order that was not shipped (UC-ORD-07, ADR-0021, BR-CAN-01): an unpaid one is final and its
    * reservation must be released; a paid one, PAID or waiting for stock, must get its full refund, and becomes
-   * REFUNDED when it completes (ADR-0051, ADR-0135).
+   * REFUNDED when it completes (ADR-0051, ADR-0135). An unpaid one whose partial payments the store gives back,
+   * `refundsDeposits`, waits for that refund the same way (ADR-0174).
    *
    * @throws InvalidStateTransitionError from SHIPPED on, or when it was already cancelled or expired.
    */
-  cancel(actorId: StaffId, reason: string, now: Date): void {
+  cancel(
+    actorId: StaffId,
+    reason: string,
+    now: Date,
+    refundsDeposits = false,
+  ): void {
     this.assertStatus(
       ['PENDING_PAYMENT', 'PAID', 'AWAITING_MANUAL_FULFILLMENT'],
       'cancel',
     );
     this.move('CANCELLED', actorId, reason, now);
     // A paid one concludes with its refund (ADR-0145).
+    const refunds = this.state.paidAt !== null || refundsDeposits;
     this.state = {
       ...this.state,
       cancelledAt: now,
-      concludedAt: this.state.paidAt === null ? now : null,
+      concludedAt: refunds ? null : now,
     };
+  }
+
+  /** A cancelled order that waits for its refund: it was paid, or its partial payments go back (ADR-0174). */
+  get awaitsRefund(): boolean {
+    return this.state.status === 'CANCELLED' && this.state.concludedAt === null;
   }
 
   /**
@@ -799,10 +811,10 @@ export class Order {
   /**
    * The refund of a cancelled order completed (ADR-0051): REFUNDED, when the money went back.
    *
-   * @throws InvalidStateTransitionError unless the order is CANCELLED with a captured payment.
+   * @throws InvalidStateTransitionError unless the order is CANCELLED and waits for its refund.
    */
   markRefunded(completedAt: Date, now: Date): void {
-    if (this.state.status !== 'CANCELLED' || this.state.paidAt === null) {
+    if (!this.awaitsRefund) {
       throw new InvalidStateTransitionError(this.state.status, 'mark refunded');
     }
     this.move('REFUNDED', null, null, now);

@@ -629,6 +629,15 @@ export class CancelOrderDto {
   @IsBoolean()
   restock?: boolean;
 
+  /**
+   * Solo en una venta con abonos sin completar, y entonces obligatorio, con `payments.manage` (ADR-0174): `true`
+   * inicia la devolución de lo abonado y la orden pasa a `REFUNDED` al registrarla; `false`, la tienda lo conserva.
+   * Sin abonos se ignora.
+   */
+  @IsOptional()
+  @IsBoolean()
+  refundDeposits?: boolean;
+
   /** Versión leída (bloqueo optimista). */
   @IsInt()
   @Min(1)

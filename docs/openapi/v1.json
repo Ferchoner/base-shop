@@ -1200,13 +1200,20 @@
                 "$ref": "#/components/schemas/MoneyDto"
               }
             ],
-            "description": "Lo cobrado; 0 mientras no se cobra."
+            "description": "Lo cobrado: 0 mientras no se cobra. Con abonos, lo que suman mientras el pago sigue `PENDING`, y lo que la\ntienda retuvo o devuelve si se canceló (ADR-0174)."
           },
           "capturedAt": {
             "description": "Cuándo se cobró; `null` si no se ha cobrado.",
             "format": "date-time",
             "nullable": true,
             "type": "string"
+          },
+          "collections": {
+            "description": "Lo que cobró, del más antiguo al más reciente: un cobro por el total, o sus abonos y el que lo completó\n(ADR-0174). Vacío mientras no se cobra nada.",
+            "items": {
+              "$ref": "#/components/schemas/OrderPaymentCollectionDto"
+            },
+            "type": "array"
           },
           "id": {
             "format": "uuid",
@@ -1275,6 +1282,7 @@
           "capturedAt",
           "method",
           "note",
+          "collections",
           "refunds"
         ],
         "type": "object"
@@ -2579,6 +2587,10 @@
             "minLength": 1,
             "pattern": "\\S",
             "type": "string"
+          },
+          "refundDeposits": {
+            "description": "Solo en una venta con abonos sin completar, y entonces obligatorio, con `payments.manage` (ADR-0174): `true`\ninicia la devolución de lo abonado y la orden pasa a `REFUNDED` al registrarla; `false`, la tienda lo conserva.\nSin abonos se ignora.",
+            "type": "boolean"
           },
           "restock": {
             "description": "Reintegrar todas las líneas completas en la misma operación; solo en `PAID` y con `inventory.write`\n(ADR-0052, ADR-0142).",
@@ -5281,6 +5293,14 @@
             "description": "`true` si la tienda ya tiene su dinero: pagada, por surtir, enviada o entregada. Una pendiente de pago, vencida,\ncancelada o reembolsada no lo está.",
             "type": "boolean"
           },
+          "paidAmount": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/MoneyDto"
+              }
+            ],
+            "description": "Lo que la tienda cobró de ella: su total si está pagada; lo abonado si espera su pago (ADR-0174); 0 si venció, se canceló o se reembolsó."
+          },
           "paidAt": {
             "description": "Cuándo se pagó; `null` si no ha ocurrido.",
             "format": "date-time",
@@ -5305,6 +5325,7 @@
         "required": [
           "orderId",
           "grandTotal",
+          "paidAmount",
           "placedAt",
           "paidAt",
           "linkedBy",
@@ -5985,6 +6006,39 @@
         ],
         "type": "object"
       },
+      "OrderPaymentCollectionDto": {
+        "properties": {
+          "amount": {
+            "$ref": "#/components/schemas/MoneyDto"
+          },
+          "collectedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "method": {
+            "description": "Cómo se cobró: `CASH`, `CARD_TERMINAL` o `TRANSFER`; `null` si el staff no lo dijo (ADR-0161).",
+            "enum": [
+              "CASH",
+              "CARD_TERMINAL",
+              "TRANSFER"
+            ],
+            "nullable": true,
+            "type": "string"
+          },
+          "reference": {
+            "description": "Comprobante de la tienda.",
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "required": [
+          "amount",
+          "method",
+          "reference",
+          "collectedAt"
+        ],
+        "type": "object"
+      },
       "OrderPaymentDto": {
         "properties": {
           "provider": {
@@ -6333,6 +6387,45 @@
         ],
         "type": "object"
       },
+      "PartialPaymentDto": {
+        "properties": {
+          "amount": {
+            "description": "Lo que se abona, en centavos, de 1 al saldo: lo que falta por cobrar. El que completa el total cobra la venta.",
+            "example": 50000,
+            "maximum": 1000000000,
+            "minimum": 1,
+            "type": "number"
+          },
+          "method": {
+            "description": "Cómo se cobró: `CASH` (efectivo), `CARD_TERMINAL` (terminal bancaria) o `TRANSFER` (transferencia). Sin él, el abono queda sin método (ADR-0161).",
+            "enum": [
+              "CASH",
+              "CARD_TERMINAL",
+              "TRANSFER"
+            ],
+            "type": "string"
+          },
+          "note": {
+            "description": "Nota de hasta 500 caracteres; queda en la auditoría: no escribas datos personales.",
+            "example": "Anticipo de la reparación",
+            "maxLength": 500,
+            "type": "string"
+          },
+          "reference": {
+            "description": "Comprobante de la tienda, de 1 a 100 caracteres.",
+            "example": "Ticket 00452",
+            "maxLength": 100,
+            "minLength": 1,
+            "pattern": "\\S",
+            "type": "string"
+          }
+        },
+        "required": [
+          "amount",
+          "reference"
+        ],
+        "type": "object"
+      },
       "PasswordResetConfirmDto": {
         "properties": {
           "newPassword": {
@@ -6443,6 +6536,16 @@
       },
       "PaymentAttemptDto": {
         "properties": {
+          "amount": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/MoneyDto"
+              }
+            ],
+            "description": "Lo que cobró un intento `CAPTURED`: el total, o un abono de un pago manual (ADR-0174); `null` en los intentos que no cobraron.",
+            "nullable": true,
+            "type": "object"
+          },
           "createdAt": {
             "format": "date-time",
             "type": "string"
@@ -6494,6 +6597,7 @@
         },
         "required": [
           "status",
+          "amount",
           "providerReference",
           "method",
           "failureCode",
@@ -10717,7 +10821,7 @@
                 "$ref": "#/components/schemas/MoneyDto"
               }
             ],
-            "description": "El total de las ventas ligadas que están pagadas."
+            "description": "Lo cobrado de las ventas ligadas: el total de las pagadas más lo abonado a las que esperan su pago (ADR-0174)."
           },
           "receivedAt": {
             "format": "date-time",
@@ -10774,7 +10878,7 @@
                 "$ref": "#/components/schemas/MoneyDto"
               }
             ],
-            "description": "El total de las ventas ligadas que esperan su pago; las vencidas, canceladas o reembolsadas no cuentan."
+            "description": "Lo que deben las ventas ligadas que esperan su pago: su total menos lo abonado; las vencidas, canceladas o reembolsadas no cuentan."
           },
           "version": {
             "description": "Para el bloqueo optimista.",
@@ -21520,7 +21624,7 @@
     },
     "/v1/admin/orders/{orderId}/cancel": {
       "post": {
-        "description": "Desde `PENDING_PAYMENT`: pasa a `CANCELLED`, libera su reserva y cancela su pago pendiente. Desde `PAID` o `AWAITING_MANUAL_FULFILLMENT`: pasa a `CANCELLED` e inicia el reembolso total en la misma operación; pasa a `REFUNDED` cuando el reembolso se completa (ADR-0051, ADR-0135). `restock`, solo en `PAID` y con `inventory.write`, reintegra todas las líneas completas en la misma operación, auditado como `orders.restock` (ADR-0142).",
+        "description": "Desde `PENDING_PAYMENT`: pasa a `CANCELLED`, libera su reserva y cancela su pago pendiente; con abonos exige `refundDeposits` y `payments.manage`: `true` inicia la devolución de lo abonado y pasa a `REFUNDED` al registrarla, `false` la tienda lo conserva (ADR-0174). Desde `PAID` o `AWAITING_MANUAL_FULFILLMENT`: pasa a `CANCELLED` e inicia el reembolso total en la misma operación; pasa a `REFUNDED` cuando el reembolso se completa (ADR-0051, ADR-0135). `restock`, solo en `PAID` y con `inventory.write`, reintegra todas las líneas completas en la misma operación, auditado como `orders.restock` (ADR-0142).",
         "operationId": "AdminOrdersController_cancel_v1",
         "parameters": [
           {
@@ -21876,6 +21980,148 @@
           }
         ],
         "summary": "Registrar el pago en tienda de un pedido",
+        "tags": [
+          "Administración: pedidos"
+        ],
+        "x-required-permissions": [
+          "payments.manage"
+        ]
+      }
+    },
+    "/v1/admin/orders/{orderId}/partial-payments": {
+      "post": {
+        "description": "ADR-0174. Exige `Idempotency-Key`. Solo con el pago manual habilitado, para una orden `IN_STORE` en `PENDING_PAYMENT`. Registra un pago parcial (anticipo o abono) de `amount` centavos, de 1 al saldo, con el comprobante, cómo se cobró y la nota; más que el saldo, 422 `validation-error` en `amount`. El pago queda `PENDING` con lo abonado en `capturedAmount` y la venta queda apartada (`heldAt`): ya no vence. El abono que completa el total cobra la venta, y pasa a `PAID` en segundo plano como al cobrarla (API_SPEC.md §2.5). Cada abono cuenta en el corte de caja del día en que entra. Se audita como `payments.partial-payment`.",
+        "operationId": "AdminOrdersController_collectPartially_v1",
+        "parameters": [
+          {
+            "description": "ID interno del pedido; quien compra usa el código público.",
+            "in": "path",
+            "name": "orderId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Llave de idempotencia de 1 a 255 caracteres; se recomienda un UUID (API_SPEC.md, sección 4).",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "example": "0192a3b4-5c6d-7e8f-9a0b-1c2d3e4f5a6b",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PartialPaymentDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminOrderDto"
+                }
+              }
+            },
+            "description": ""
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "`idempotency-key-missing`: Falta la llave de idempotencia; `validation-error`: Solicitud inválida"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "`unauthenticated`: No autenticado"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "`manual-payments-disabled`: Pagos manuales deshabilitados\n\n`forbidden`: Acceso denegado; `password-change-required`: Cambio de contraseña pendiente"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "`not-found`: No encontrado"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "`idempotency-request-in-progress`: Solicitud en proceso\n\n`invalid-state-transition`: Acción no permitida en el estado actual"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "`idempotency-key-mismatch`: Llave de idempotencia reutilizada"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "`rate-limit-exceeded`: Demasiadas solicitudes"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "`internal-error`: Error interno"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Registrar un abono de una venta en tienda",
         "tags": [
           "Administración: pedidos"
         ],

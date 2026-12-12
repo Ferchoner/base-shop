@@ -188,7 +188,7 @@ MVP cerrado el 2026-10-04 (ADR-0158) y publicado como la versión 1.0.0; el desa
 - [x] Versión 1.5.0: carga masiva de productos y de existencias (paso 0 y T-146, en dos partes), cerrada el 2026-10-15; review en `SPRINT.md`
 - [x] Versión 1.6.0: servicios solo en tienda y órdenes de trabajo (paso 0 y T-189, en tres partes), cerrada el 2026-10-16; review en `SPRINT.md`
 - [ ] Versión 1.13: cobrar las órdenes de trabajo al entregar y abonos a una venta de mostrador (ADR-0174), en curso desde el 2026-12-12
-- [ ] T-198: abonos a una venta de mostrador (ADR-0174)
+- [x] T-198: abonos a una venta de mostrador con `POST /v1/admin/orders/{orderId}/partial-payments`; el pago sigue pendiente con lo abonado hasta el total, la venta no vence, el corte cuenta cada abono en su día y, al cancelar, `refundDeposits` decide si se devuelven (ADR-0174)
 - [x] T-184: las ventas sin pagar de una orden de trabajo abierta quedan apartadas y no vencen (`heldAt`); al desligarlas, entregar o cancelar, esperan otra vez el tiempo de una reserva; `POST /v1/admin/work-orders/{workOrderId}/sales/payment` cobra todas las pendientes o ninguna, con `work-orders.manage` y `payments.manage` (ADR-0174)
 - [x] Paso 0 de la versión 1.13: `npm audit` encontró un aviso crítico en `cross-spawn` 7.0.6 (por `prisma`), corregido con 7.1.2 en el lockfile; 0 avisos en producción (ADR-0174)
 - [x] Versión 1.12.0: ubicación de cada producto y hojas de conteo (paso 0, T-165 y T-166), cerrada el 2026-11-08; review en `SPRINT.md`

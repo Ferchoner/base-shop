@@ -11,7 +11,7 @@ Versión 1.13 — Cobrar las órdenes de trabajo al entregar y abonos (ADR-0174)
 - **Objetivo:** cobrar lo que debe una orden de trabajo en un solo paso al entregar el equipo, sin que sus ventas venzan mientras tanto, y aceptar abonos (anticipo y resto) en una venta de mostrador.
 - **Paso 0:** `npm audit` (hecho: `cross-spawn` 7.1.2).
 - **T-184:** ventas apartadas por una orden de trabajo abierta y cobro de todas sus ventas pendientes (hecha).
-- **T-198:** abonos a una venta de mostrador (por hacer).
+- **T-198:** abonos a una venta de mostrador (hecha).
 - **Backoffice:** botón "Cobrar y entregar" en la orden de trabajo y abonos en la venta, en base-ecomm-admin.
 - **Siguiente, fuera de esta versión:** el plazo de los apartados, la compra de usados y las consignas, en la 1.14, sobre los abonos.
 

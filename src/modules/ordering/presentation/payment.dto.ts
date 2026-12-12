@@ -1,12 +1,15 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import {
   IsIn,
+  IsInt,
   IsOptional,
   IsString,
   IsUUID,
   Length,
   Matches,
+  Max,
   MaxLength,
+  Min,
 } from 'class-validator';
 import { MoneyDto } from '../../../platform/http/money.dto.js';
 import {
@@ -111,6 +114,45 @@ export class ManualCaptureDto {
   /**
    * Nota de hasta 500 caracteres; queda en la auditoría: no escribas datos personales.
    * @example 'Pagó con dos tarjetas'
+   */
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  note?: string;
+}
+
+/** Request of `POST /v1/admin/orders/{orderId}/partial-payments` (ADR-0174). */
+export class PartialPaymentDto {
+  /**
+   * Lo que se abona, en centavos, de 1 al saldo: lo que falta por cobrar. El que completa el total cobra la venta.
+   * @example 50000
+   */
+  @IsInt()
+  @Min(1)
+  @Max(1_000_000_000)
+  amount: number;
+
+  /**
+   * Comprobante de la tienda, de 1 a 100 caracteres.
+   * @example 'Ticket 00452'
+   */
+  @IsString()
+  @Length(1, 100)
+  @Matches(/\S/, NOT_BLANK)
+  reference: string;
+
+  @ApiPropertyOptional({
+    enum: PAYMENT_METHODS,
+    description:
+      'Cómo se cobró: `CASH` (efectivo), `CARD_TERMINAL` (terminal bancaria) o `TRANSFER` (transferencia). Sin él, el abono queda sin método (ADR-0161).',
+  })
+  @IsOptional()
+  @IsIn(PAYMENT_METHODS)
+  method?: PaymentMethod;
+
+  /**
+   * Nota de hasta 500 caracteres; queda en la auditoría: no escribas datos personales.
+   * @example 'Anticipo de la reparación'
    */
   @IsOptional()
   @IsString()

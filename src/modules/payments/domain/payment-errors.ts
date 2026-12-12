@@ -1,4 +1,4 @@
-import { DomainError } from '../../../shared-kernel/index.js';
+import { DomainError, type Money } from '../../../shared-kernel/index.js';
 
 /** Manual payments are off (ADR-0040, ADR-0162, E-23). Answered 403 `manual-payments-disabled`. */
 export class ManualPaymentsDisabledError extends DomainError {
@@ -25,6 +25,31 @@ export class ProviderNotEnabledError extends DomainError {
           field: 'provider',
           code: 'isEnabledProvider',
           message: 'El método de pago no está habilitado.',
+        },
+      ],
+    });
+  }
+}
+
+/**
+ * A partial payment over what is still to collect (ADR-0174). Answered as a validation error of `amount`, with the
+ * balance in its message.
+ */
+export class AmountOverBalanceError extends DomainError {
+  readonly code = 'validation-error';
+  readonly category = 'invalid';
+
+  constructor(balance: Money) {
+    const pesos = (balance.amount / 100).toLocaleString('es-MX', {
+      style: 'currency',
+      currency: balance.currency,
+    });
+    super('A partial payment is over the balance', {
+      errors: [
+        {
+          field: 'amount',
+          code: 'maxBalance',
+          message: `No puede pasar del saldo: ${pesos}.`,
         },
       ],
     });

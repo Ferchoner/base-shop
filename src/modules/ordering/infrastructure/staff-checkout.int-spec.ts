@@ -659,11 +659,14 @@ describe('Ordering: orders of the staff in the store (T-187)', () => {
         placedAt: expect.any(Date),
         paidAt: expect.any(Date),
         payment: 'PAID',
+        paidAmount: Money.of(10_000, 'MXN'),
       });
       expect(sales[1]).toMatchObject({
         grandTotal: Money.of(20_000, 'MXN'),
         paidAt: null,
+        paidAmount: Money.zero('MXN'),
       });
+      expect(sales[2]?.paidAmount).toEqual(Money.zero('MXN'));
       expect(await run(() => facade.storeSales([]))).toEqual([]);
     });
   });

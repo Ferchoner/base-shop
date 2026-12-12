@@ -490,7 +490,8 @@ describe('Order transitions (REQUIREMENTS.md §3.1, ADR-0133)', () => {
       },
     ]);
     for (const other of [
-      saved('CANCELLED'),
+      // Cancelled unpaid, so concluded then (ADR-0145).
+      Order.restore({ ...saved('CANCELLED').snapshot, concludedAt: LATER }),
       saved('PAID', CAPTURED),
       saved('REFUNDED', CAPTURED),
     ]) {

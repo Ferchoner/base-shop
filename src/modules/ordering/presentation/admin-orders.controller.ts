@@ -30,7 +30,7 @@ import { Idempotent } from '../../../platform/http/idempotency/idempotent.decora
 import { ProblemException } from '../../../platform/http/problem-details/problem.exception.js';
 import { FailedAttemptLimiter } from '../../../platform/http/rate-limiting/failed-attempt-limiter.js';
 import { RateLimit } from '../../../platform/http/rate-limiting/rate-limit.decorator.js';
-import { NotFoundError, toId } from '../../../shared-kernel/index.js';
+import { Money, NotFoundError, toId } from '../../../shared-kernel/index.js';
 import type {
   AddressChoice,
   BuyerChoice,
@@ -71,7 +71,7 @@ import { withCouponAttempts } from './coupon-attempts.js';
 import { shippingAddressOf } from './me-orders.controller.js';
 import { ReorderDto } from './order.dto.js';
 import { PLACE_ORDER_PROBLEMS, REORDER_RULES } from './orders.controller.js';
-import { ManualCaptureDto } from './payment.dto.js';
+import { ManualCaptureDto, PartialPaymentDto } from './payment.dto.js';
 import {
   toAdminOrderDto,
   toAdminOrderSummaryDto,
@@ -351,7 +351,7 @@ export class AdminOrdersController {
   @ApiOperation({
     summary: 'Cancelar un pedido',
     description:
-      'Desde `PENDING_PAYMENT`: pasa a `CANCELLED`, libera su reserva y cancela su pago pendiente. Desde `PAID` o `AWAITING_MANUAL_FULFILLMENT`: pasa a `CANCELLED` e inicia el reembolso total en la misma operación; pasa a `REFUNDED` cuando el reembolso se completa (ADR-0051, ADR-0135). `restock`, solo en `PAID` y con `inventory.write`, reintegra todas las líneas completas en la misma operación, auditado como `orders.restock` (ADR-0142).',
+      'Desde `PENDING_PAYMENT`: pasa a `CANCELLED`, libera su reserva y cancela su pago pendiente; con abonos exige `refundDeposits` y `payments.manage`: `true` inicia la devolución de lo abonado y pasa a `REFUNDED` al registrarla, `false` la tienda lo conserva (ADR-0174). Desde `PAID` o `AWAITING_MANUAL_FULFILLMENT`: pasa a `CANCELLED` e inicia el reembolso total en la misma operación; pasa a `REFUNDED` cuando el reembolso se completa (ADR-0051, ADR-0135). `restock`, solo en `PAID` y con `inventory.write`, reintegra todas las líneas completas en la misma operación, auditado como `orders.restock` (ADR-0142).',
   })
   @ApiOkResponse({ type: AdminOrderDto })
   @ApiProblemResponses(
@@ -373,11 +373,21 @@ export class AdminOrdersController {
     if (restock && !actor.permissions.includes('inventory.write')) {
       throw new ProblemException('forbidden');
     }
+    // Keeping or giving back what the customer paid is a decision on money (ADR-0174).
+    if (
+      body.refundDeposits !== undefined &&
+      !actor.permissions.includes('payments.manage')
+    ) {
+      throw new ProblemException('forbidden');
+    }
     await this.lifecycle.cancel({
       orderId: id,
       actorId: toId<'User'>(actor.id),
       reason: body.reason,
       restock,
+      ...(body.refundDeposits === undefined
+        ? {}
+        : { refundDeposits: body.refundDeposits }),
       version: body.version,
     });
     return this.read(id);
@@ -501,6 +511,38 @@ export class AdminOrdersController {
     await this.paymentRequests.captureManually({
       orderId: id,
       staffId: toId<'User'>(actor.id),
+      reference: body.reference.trim(),
+      method: body.method ?? null,
+      note: note === '' ? null : note,
+    });
+    return this.read(id);
+  }
+
+  @ApiOperation({
+    summary: 'Registrar un abono de una venta en tienda',
+    description:
+      'ADR-0174. Exige `Idempotency-Key`. Solo con el pago manual habilitado, para una orden `IN_STORE` en `PENDING_PAYMENT`. Registra un pago parcial (anticipo o abono) de `amount` centavos, de 1 al saldo, con el comprobante, cómo se cobró y la nota; más que el saldo, 422 `validation-error` en `amount`. El pago queda `PENDING` con lo abonado en `capturedAmount` y la venta queda apartada (`heldAt`): ya no vence. El abono que completa el total cobra la venta, y pasa a `PAID` en segundo plano como al cobrarla (API_SPEC.md §2.5). Cada abono cuenta en el corte de caja del día en que entra. Se audita como `payments.partial-payment`.',
+  })
+  @ApiCreatedResponse({ type: AdminOrderDto })
+  @ApiProblemResponses(
+    'manual-payments-disabled',
+    'not-found',
+    'invalid-state-transition',
+  )
+  @RequirePermissions('payments.manage')
+  @Idempotent(userScope)
+  @Post(':orderId/partial-payments')
+  async collectPartially(
+    @CurrentUser() actor: AuthenticatedUser,
+    @Param('orderId') orderId: string,
+    @Body() body: PartialPaymentDto,
+  ): Promise<AdminOrderDto> {
+    const id = orderIdOf(orderId);
+    const note = body.note?.trim() ?? '';
+    await this.paymentRequests.collectPartially({
+      orderId: id,
+      staffId: toId<'User'>(actor.id),
+      amount: Money.of(body.amount, 'MXN'),
       reference: body.reference.trim(),
       method: body.method ?? null,
       note: note === '' ? null : note,

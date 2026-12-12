@@ -616,11 +616,12 @@ describe('WorkOrderLifecycle (UC-WRK-04)', () => {
   });
 });
 
-/** A sale of the store, at $350.00 unless said. */
+/** A sale of the store, at $350.00 unless said; an unpaid one with `deposits` collected by partial payments. */
 const sale = (
   payment: StoreSale['payment'],
   status: string,
   amount = 35_000,
+  deposits = 0,
 ): StoreSale => ({
   orderId: newId<'Order'>(),
   publicCode: 'K7M4-Q9XA',
@@ -630,6 +631,7 @@ const sale = (
   placedAt: NOW,
   paidAt: payment === 'PAID' ? NOW : null,
   payment,
+  paidAmount: Money.of(payment === 'PAID' ? amount : deposits, 'MXN'),
 });
 
 describe('WorkOrderSales (UC-WRK-05, ADR-0167)', () => {
@@ -921,7 +923,8 @@ describe('WorkOrderPayment (UC-WRK-07, ADR-0174)', () => {
 describe('WorkOrderReader (UC-WRK-05 and 06)', () => {
   it('reads the work order with its sales in the order they were linked, and what they paid and still owe', async () => {
     const paid = sale('PAID', 'DELIVERED', 50_000);
-    const pending = sale('PENDING', 'PENDING_PAYMENT', 30_000);
+    // With a partial payment of $100.00 (ADR-0174).
+    const pending = sale('PENDING', 'PENDING_PAYMENT', 30_000, 10_000);
     const ended = sale('NONE', 'EXPIRED', 99_000);
     const later = sale('PAID', 'PAID', 20_000);
     // Ordering gives them oldest first; the work order keeps the order they were linked in.
@@ -961,8 +964,8 @@ describe('WorkOrderReader (UC-WRK-05 and 06)', () => {
     });
     expect(detail).toMatchObject({
       folio: 'OT-000001',
-      paidTotal: Money.of(70_000, 'MXN'),
-      unpaidTotal: Money.of(30_000, 'MXN'),
+      paidTotal: Money.of(80_000, 'MXN'),
+      unpaidTotal: Money.of(20_000, 'MXN'),
     });
   });
 

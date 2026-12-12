@@ -5,6 +5,7 @@ import {
   newId,
 } from '../../../shared-kernel/index.js';
 import { Payment, type PaymentProvider } from './payment.js';
+import { AmountOverBalanceError } from './payment-errors.js';
 
 const STARTED = new Date('2026-10-01T12:00:00.000Z');
 const PAID = new Date('2026-10-01T12:30:00.000Z');
@@ -40,6 +41,7 @@ describe('Payment (BR-PAY-01 to 03, ADR-0040, ADR-0055)', () => {
     });
     const attempt = {
       status: 'PENDING',
+      amount: null,
       providerReference: null,
       method: null,
       failureCode: null,
@@ -73,6 +75,7 @@ describe('Payment (BR-PAY-01 to 03, ADR-0040, ADR-0055)', () => {
     });
     expect(payment.snapshot.attempts.at(-1)).toEqual({
       status: 'CAPTURED',
+      amount: Money.of(19_900, 'MXN'),
       providerReference: 'Ticket 00452',
       method: 'CASH',
       failureCode: null,
@@ -136,6 +139,145 @@ describe('Payment (BR-PAY-01 to 03, ADR-0040, ADR-0055)', () => {
 
     expect(saved.snapshot.attempts).toHaveLength(2);
     expect(saved.newAttempts.map(({ status }) => status)).toEqual(['CAPTURED']);
+  });
+});
+
+describe('Partial payments of a manual payment (ADR-0174)', () => {
+  const LATER = new Date('2026-10-02T12:00:00.000Z');
+  const mxn = (amount: number) => Money.of(amount, 'MXN');
+  const collect = (payment: Payment, amount: number, now = PAID) =>
+    payment.collectManually({
+      amount: mxn(amount),
+      reference: `Abono ${amount}`,
+      note: null,
+      method: amount === 5_000 ? 'CASH' : 'TRANSFER',
+      registeredBy: staff,
+      now,
+    });
+
+  it('stays pending while the partial payments do not add up to the total, and keeps each one', () => {
+    const payment = start();
+
+    expect(collect(payment, 5_000)).toBe(false);
+
+    expect(payment.snapshot).toMatchObject({
+      status: 'PENDING',
+      capturedAmount: mxn(5_000),
+      capturedAt: null,
+    });
+    expect(payment.balance).toEqual(mxn(14_900));
+    expect(payment.hasPartialPayments).toBe(true);
+    expect(payment.newAttempts.at(-1)).toMatchObject({
+      status: 'CAPTURED',
+      amount: mxn(5_000),
+      providerReference: 'Abono 5000',
+      method: 'CASH',
+    });
+  });
+
+  it('is captured by the one that completes the total, or by a capture of the balance', () => {
+    const byPart = start();
+    collect(byPart, 5_000);
+    expect(collect(byPart, 14_900, LATER)).toBe(true);
+    expect(byPart.snapshot).toMatchObject({
+      status: 'CAPTURED',
+      capturedAmount: mxn(19_900),
+      capturedAt: LATER,
+    });
+    expect(byPart.hasPartialPayments).toBe(false);
+
+    const byCapture = start();
+    collect(byCapture, 5_000);
+    byCapture.captureManually({
+      reference: 'Resto',
+      note: null,
+      method: null,
+      registeredBy: staff,
+      now: LATER,
+    });
+    expect(byCapture.snapshot.status).toBe('CAPTURED');
+    expect(
+      byCapture.snapshot.attempts
+        .filter(({ status }) => status === 'CAPTURED')
+        .map(({ amount }) => amount),
+    ).toEqual([mxn(5_000), mxn(14_900)]);
+  });
+
+  it('takes an amount above zero and up to the balance, and only on a pending manual payment', () => {
+    const payment = start();
+    collect(payment, 5_000);
+
+    expect(() => collect(payment, 0)).toThrow(InvalidValueError);
+    expect(() => collect(payment, 14_901)).toThrow(AmountOverBalanceError);
+    expect(() => collect(start('PAYPAL'), 5_000)).toThrow(
+      InvalidStateTransitionError,
+    );
+    collect(payment, 14_900);
+    expect(() => collect(payment, 1)).toThrow(
+      new InvalidStateTransitionError(
+        'CAPTURED',
+        'capture a MANUAL payment by hand',
+      ),
+    );
+  });
+
+  it('names the balance in the error of an amount over it', () => {
+    const payment = start();
+    collect(payment, 5_000);
+
+    try {
+      collect(payment, 20_000);
+      throw new Error('It took an amount over the balance');
+    } catch (error) {
+      expect(error).toBeInstanceOf(AmountOverBalanceError);
+      expect((error as AmountOverBalanceError).details).toEqual({
+        errors: [
+          {
+            field: 'amount',
+            code: 'maxBalance',
+            message: 'No puede pasar del saldo: $149.00.',
+          },
+        ],
+      });
+    }
+  });
+
+  it('keeps what was collected when it is cancelled, and refunds it only when asked', () => {
+    const payment = start();
+    collect(payment, 5_000);
+    payment.cancelIfPending();
+
+    expect(payment.snapshot).toMatchObject({
+      status: 'CANCELLED',
+      capturedAmount: mxn(5_000),
+    });
+    expect(payment.hasPartialPayments).toBe(true);
+
+    const id = newId<'Refund'>();
+    expect(payment.startRefund(id, LATER)).toBe(true);
+    expect(payment.snapshot.refunds).toEqual([
+      expect.objectContaining({ id, amount: mxn(5_000), status: 'PENDING' }),
+    ]);
+    const refund = payment.completeManualRefund({
+      reference: 'Devolución 1',
+      note: null,
+      registeredBy: staff,
+      now: LATER,
+    });
+    expect(refund.amount).toEqual(mxn(5_000));
+    expect(payment.snapshot).toMatchObject({
+      status: 'REFUNDED',
+      refundedAmount: mxn(5_000),
+    });
+  });
+
+  it('does not refund a cancelled payment that collected nothing', () => {
+    const payment = start();
+    payment.cancelIfPending();
+
+    expect(() => payment.startRefund(newId<'Refund'>(), LATER)).toThrow(
+      new InvalidStateTransitionError('CANCELLED', 'start a refund'),
+    );
   });
 });
 

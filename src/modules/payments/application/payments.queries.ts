@@ -26,6 +26,15 @@ export interface RefundView {
   readonly completedAt: Date | null;
 }
 
+/** Money a manual payment collected: all of it at once, or one partial payment (ADR-0174). */
+export interface CollectionView {
+  readonly amount: Money;
+  readonly method: PaymentMethod | null;
+  /** The receipt of the store. */
+  readonly reference: string | null;
+  readonly collectedAt: Date;
+}
+
 /** The payment of an order, as the order shows it (API_SPEC.md §8.8 and §8.9). */
 export interface PaymentView {
   readonly id: PaymentId;
@@ -40,6 +49,8 @@ export interface PaymentView {
   readonly method: PaymentMethod | null;
   /** The note of the staff on a captured manual payment; `null` otherwise, or without one (ADR-0163). */
   readonly note: string | null;
+  /** What it collected, oldest first: one capture, or its partial payments (ADR-0174). */
+  readonly collections: readonly CollectionView[];
   readonly refunds: readonly RefundView[];
 }
 
@@ -66,13 +77,17 @@ export interface PaymentFilter {
 
 export type PaymentSortField = 'createdAt' | 'amount';
 
-/** A payment captured in a span of time, as the cash closing counts it (ADR-0171). */
+/**
+ * Money collected in a span of time, as the cash closing counts it (ADR-0171): a payment captured at once, or one
+ * partial payment of a manual one (ADR-0174).
+ */
 export interface CaptureMovement {
   readonly orderId: OrderId;
   readonly provider: PaymentProvider;
   /** How the store collected a manual payment; `null` for a provider, or when the staff did not say. */
   readonly method: PaymentMethod | null;
   readonly amount: Money;
+  /** When it was collected: the capture, or the partial payment. */
   readonly capturedAt: Date;
   /** The staff member who registered a manual payment; `null` for a provider. */
   readonly registeredBy: string | null;
@@ -121,8 +136,9 @@ export abstract class PaymentsQueries {
   ): Promise<Page<AdminPaymentView>>;
 
   /**
-   * The payments captured and the refunds completed from `from`, included, to `to`, excluded, of every order
-   * (ADR-0171).
+   * The money collected (captures and partial payments, ADR-0174) and the refunds completed from `from`, included,
+   * to `to`, excluded, of every order (ADR-0171). A refund of partial payments collected in more than one way comes
+   * once per way.
    */
   abstract movementsBetween(from: Date, to: Date): Promise<PaymentMovements>;
 

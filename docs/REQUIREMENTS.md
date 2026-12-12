@@ -410,6 +410,7 @@ Criterios de aceptación:
 | UC-PAY-06 | Registrar reembolso manual | Staff (`payments.manage`) | BR-PAY-11, ADR-0051 |
 | UC-PAY-07 | Reintentar reembolso fallido | Staff (`payments.manage`) | ADR-0051 |
 | UC-PAY-08 | Consultar y cambiar si el pago manual está habilitado | Staff (`orders.read` para consultar; `payments.configure`, solo el superadministrador, para cambiar) | BR-PAY-09, BR-USR-21, ADR-0162 |
+| UC-PAY-09 | Registrar un abono de una venta de mostrador | Staff (`payments.manage`) | BR-PAY-15, BR-PAY-16, ADR-0174 |
 | UC-PAY-04 | Procesar webhook de PayPal | Proveedor de pago | BR-PAY-05, BR-PAY-06; no habilitado (ADR-0040) |
 | UC-PAY-05 | Conciliar pagos | Sistema (job cada 5 minutos) | ADR-0014, ADR-0029 |
 
@@ -417,6 +418,7 @@ Criterios de aceptación:
 
 - **UC-PAY-01:** el monto se toma de la orden; exige `Idempotency-Key` con el mismo comportamiento que UC-ORD-02 (ADR-0063); devuelve una "acción requerida" genérica. Con el método manual, la acción requerida indica pago en tienda con el código público y el total (ADR-0055).
 - **UC-PAY-02:** disponible solo con el pago manual habilitado (UC-PAY-08); produce `PaymentCaptured` y sigue el mismo flujo que un pago de proveedor; se audita. Solo sobre órdenes en PendingPayment o Expired; en cualquier otro estado se rechaza (ADR-0055); guarda el comprobante, quién lo registró y, opcional, cómo se cobró: efectivo, terminal o transferencia (ADR-0161). La nota del staff se guarda con el pago y se muestra con él (ADR-0163).
+- **UC-PAY-09 (ADR-0174):** solo con el pago manual habilitado y sobre una venta de mostrador en PendingPayment; exige `Idempotency-Key`; el monto va de un centavo al saldo; el pago sigue pendiente hasta que los abonos suman el total, y el que lo completa produce `PaymentCaptured`; la venta con abonos no vence; cada abono se audita y cuenta en el corte del día en que entró; al cancelar la venta, el staff con `payments.manage` elige devolver o conservar lo abonado.
 - **UC-PAY-04:** firma inválida se rechaza; un evento repetido no produce efectos; un evento tardío no revierte un estado posterior.
 - **UC-PAY-03 / 06 / 07:** el reembolso es por el total capturado; al confirmarse (webhook, conciliación o registro manual) la orden pasa a Refunded y el Payment a Refunded; si falla, la orden permanece en Cancelled y el staff puede reintentarlo; el registro manual solo está disponible con el pago manual habilitado y se audita; no existen reembolsos sin cancelación. El stock se reintegra aparte, con UC-INV-09 (ADR-0142). La nota del reembolso manual se guarda con él y se muestra con el pago (ADR-0163).
 - **UC-PAY-05:** reejecuta la confirmación de pagos capturados cuya orden sigue en PendingPayment con más de 10 minutos.

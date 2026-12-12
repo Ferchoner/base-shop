@@ -5,6 +5,7 @@ import {
   changesBetween,
   Clock,
   DomainEventPublisher,
+  InvalidValueError,
   type Money,
   NotFoundError,
   TransactionManager,
@@ -72,16 +73,20 @@ export class OrderLifecycle {
    * Cancels an order that was not shipped (UC-ORD-07, ADR-0051): an unpaid one releases its reservation and
    * its pending payment, and a paid one, PAID or waiting for stock, starts its full refund in the same
    * transaction (UC-PAY-03). With `restock`, a PAID order brings every line back to the stock in full, in the
-   * same transaction too, audited as `orders.restock` (ADR-0052, ADR-0142).
+   * same transaction too, audited as `orders.restock` (ADR-0052, ADR-0142). An unpaid one with partial payments
+   * keeps them, or, with `refundDeposits`, starts their refund and waits for it like a paid one (ADR-0174).
    *
    * @throws NotFoundError; VersionConflictError; RestockNotAllowedError for a restock of an order that is not
-   *   PAID; InvalidStateTransitionError from SHIPPED on, or for an order already cancelled or expired.
+   *   PAID; InvalidValueError on `refundDeposits`, missing for an order with partial payments;
+   *   InvalidStateTransitionError from SHIPPED on, or for an order already cancelled or expired.
    */
   cancel(input: {
     orderId: OrderId;
     actorId: StaffId;
     reason: string;
     restock: boolean;
+    /** Whether the partial payments go back; required when the order has some (ADR-0174). */
+    refundDeposits?: boolean;
     version: number;
   }): Promise<void> {
     return this.transactions.run(async () => {
@@ -91,11 +96,29 @@ export class OrderLifecycle {
         throw RestockNotAllowedError.notPaid(order.status);
       }
       const before = order.status;
+      const deposits =
+        before === 'PENDING_PAYMENT' && (await this.hasDeposits(order.id));
+      if (deposits && input.refundDeposits === undefined) {
+        throw new InvalidValueError(
+          `Order ${order.id} has partial payments: say whether they go back`,
+          {
+            errors: [
+              {
+                field: 'refundDeposits',
+                code: 'required',
+                message:
+                  'La venta tiene abonos: indica si se devuelven (true) o la tienda los conserva (false).',
+              },
+            ],
+          },
+        );
+      }
+      const refundDeposits = deposits && input.refundDeposits === true;
       const now = this.clock.now();
-      order.cancel(input.actorId, input.reason, now);
+      order.cancel(input.actorId, input.reason, now, refundDeposits);
       if (before === 'PENDING_PAYMENT') {
         await this.stock.release(order.id);
-        await this.payments.cancelPending(order.id);
+        await this.payments.cancelPending(order.id, refundDeposits);
       } else {
         // Paid: its shipment must not have left (ADR-0140), and the full refund starts in the same operation
         // (UC-PAY-03, ADR-0051).
@@ -120,7 +143,12 @@ export class OrderLifecycle {
       await this.audit.record({
         action: 'orders.cancel',
         resource: { type: 'order', id: order.id },
-        changes: changesBetween({ status: before }, { status: order.status }),
+        changes: deposits
+          ? changesBetween(
+              { status: before, refundDeposits: null },
+              { status: order.status, refundDeposits },
+            )
+          : changesBetween({ status: before }, { status: order.status }),
         reason: input.reason,
       });
       if (input.restock) {
@@ -129,7 +157,11 @@ export class OrderLifecycle {
         );
       }
       this.events.publish(
-        orderCancelled(order.id, before !== 'PENDING_PAYMENT', now),
+        orderCancelled(
+          order.id,
+          before !== 'PENDING_PAYMENT' || refundDeposits,
+          now,
+        ),
       );
     });
   }
@@ -267,9 +299,7 @@ export class OrderLifecycle {
     return this.transactions.run(async () => {
       const order = await this.found(refund.orderId);
       if (order.status === 'REFUNDED') return 'already-processed';
-      if (order.status !== 'CANCELLED' || order.snapshot.paidAt === null) {
-        return 'unexpected';
-      }
+      if (!order.awaitsRefund) return 'unexpected';
       const now = this.clock.now();
       order.markRefunded(refund.completedAt, now);
       await this.orders.save(order, now);
@@ -375,6 +405,16 @@ export class OrderLifecycle {
   }
 
   /** The order, locked until the transaction ends. @throws NotFoundError */
+  /** Whether partial payments collected part of the pending payment of the order (ADR-0174). */
+  private async hasDeposits(orderId: OrderId): Promise<boolean> {
+    const payment = (await this.payments.paymentsOf([orderId])).get(orderId);
+    return (
+      payment !== undefined &&
+      payment.status === 'PENDING' &&
+      !payment.capturedAmount.isZero()
+    );
+  }
+
   private async found(id: OrderId): Promise<Order> {
     const order = await this.orders.lock(id);
     if (order === null) throw new NotFoundError('Order', id);

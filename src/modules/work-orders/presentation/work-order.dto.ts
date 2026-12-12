@@ -563,14 +563,15 @@ export class WorkOrderDto extends WorkOrderSummaryDto {
 
   @ApiProperty({
     type: () => MoneyDto,
-    description: 'El total de las ventas ligadas que están pagadas.',
+    description:
+      'Lo cobrado de las ventas ligadas: el total de las pagadas más lo abonado a las que esperan su pago (ADR-0174).',
   })
   paidTotal: MoneyDto;
 
   @ApiProperty({
     type: () => MoneyDto,
     description:
-      'El total de las ventas ligadas que esperan su pago; las vencidas, canceladas o reembolsadas no cuentan.',
+      'Lo que deben las ventas ligadas que esperan su pago: su total menos lo abonado; las vencidas, canceladas o reembolsadas no cuentan.',
   })
   unpaidTotal: MoneyDto;
 }
@@ -605,6 +606,13 @@ export class LinkedSaleDto {
 
   @ApiProperty({ type: () => MoneyDto })
   grandTotal: MoneyDto;
+
+  @ApiProperty({
+    type: () => MoneyDto,
+    description:
+      'Lo que la tienda cobró de ella: su total si está pagada; lo abonado si espera su pago (ADR-0174); 0 si venció, se canceló o se reembolsó.',
+  })
+  paidAmount: MoneyDto;
 
   @ApiProperty({ type: String, format: 'date-time' })
   placedAt: Date;

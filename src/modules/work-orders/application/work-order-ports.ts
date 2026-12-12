@@ -40,6 +40,8 @@ export interface StoreSale {
   readonly placedAt: Date;
   readonly paidAt: Date | null;
   readonly payment: SalePayment;
+  /** What the store collected of it: its total once paid, its partial payments before (ADR-0174), or nothing. */
+  readonly paidAmount: Money;
 }
 
 /** How the store collected a payment (ADR-0161): cash, a card terminal or a bank transfer. */
