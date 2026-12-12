@@ -6,7 +6,14 @@ Ninguno. El proyecto se cerró como MVP el 2026-10-04, en la review del Sprint 9
 
 ## Versión en curso
 
-Ninguna. La versión 1.12, ubicación de cada producto y hojas de conteo, se cerró el 2026-11-08 y se publica como la 1.12.0; su review está en el historial. La siguiente necesita un plan aprobado (ADR-0159).
+Versión 1.13 — Cobrar las órdenes de trabajo al entregar y abonos (ADR-0174), aprobada el 2026-12-12.
+
+- **Objetivo:** cobrar lo que debe una orden de trabajo en un solo paso al entregar el equipo, sin que sus ventas venzan mientras tanto, y aceptar abonos (anticipo y resto) en una venta de mostrador.
+- **Paso 0:** `npm audit` (hecho: `cross-spawn` 7.1.2).
+- **T-184:** ventas apartadas por una orden de trabajo abierta y cobro de todas sus ventas pendientes (hecha).
+- **T-198:** abonos a una venta de mostrador (por hacer).
+- **Backoffice:** botón "Cobrar y entregar" en la orden de trabajo y abonos en la venta, en base-ecomm-admin.
+- **Siguiente, fuera de esta versión:** el plazo de los apartados, la compra de usados y las consignas, en la 1.14, sobre los abonos.
 
 ---
 

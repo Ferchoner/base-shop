@@ -81,6 +81,7 @@ const ADMIN_SUMMARY_FIELDS = {
   warehouseId: true,
   anonymizedAt: true,
   blockedAt: true,
+  heldAt: true,
   shippingAddress: true,
 } satisfies Prisma.OrderSelect;
 
@@ -513,6 +514,12 @@ function toAdminSummaryView(row: AdminSummaryRow): AdminOrderSummaryView {
       row.warehouseId === null ? null : toId<'Warehouse'>(row.warehouseId),
     anonymizedAt: row.anonymizedAt,
     blockedAt: row.blockedAt,
+    heldAt: row.status === 'PENDING_PAYMENT' ? row.heldAt : null,
+    // Held, it waits for its payment with no deadline (ADR-0174).
+    paymentDueAt:
+      row.status === 'PENDING_PAYMENT' && row.heldAt === null
+        ? row.paymentDueAt
+        : null,
     shippingAddress:
       blocked && address !== null ? withoutIdentifyingFields(address) : address,
   };

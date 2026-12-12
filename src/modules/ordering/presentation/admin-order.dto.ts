@@ -241,6 +241,15 @@ export class AdminOrderSummaryDto extends OrderFieldsDto {
   blockedAt: Date | null;
 
   @ApiProperty({
+    type: String,
+    format: 'date-time',
+    nullable: true,
+    description:
+      'Desde cuándo una orden de trabajo abierta aparta esta venta sin pagar: no vence, y su `paymentDueAt` es `null` (ADR-0174). `null` en las demás órdenes.',
+  })
+  heldAt: Date | null;
+
+  @ApiProperty({
     type: () => AdminOrderAddressDto,
     nullable: true,
     description:

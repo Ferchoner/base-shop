@@ -128,7 +128,7 @@ Cada regla indica su fuente. Lo no definido se marca como PENDIENTE DE DEFINICI�
 - BR-ORD-04. Se permite compra como invitado con email de contacto (ADR-0010).
 - BR-ORD-05. Estados (ADR-0009): PendingPayment, Paid, AwaitingManualFulfillment, Shipped, Delivered, Cancelled, Expired, Refunded. Solo se permiten las transiciones de la tabla de `REQUIREMENTS.md` (sección 3.1).
 - BR-ORD-06. Si el total recalculado en PlaceOrder no coincide con `expectedTotal`, la orden no se crea (ADR-0019).
-- BR-ORD-07. Una orden en PendingPayment expira cuando vence su reserva. Un job vence la orden y su reserva juntas, a más tardar un minuto después (ADR-0136).
+- BR-ORD-07. Una orden en PendingPayment expira cuando vence su reserva. Un job vence la orden y su reserva juntas, a más tardar un minuto después (ADR-0136). Una venta de mostrador que aparta una orden de trabajo abierta no vence mientras tanto; al soltarla, espera su pago el tiempo de una reserva nueva (ADR-0174).
 - BR-ORD-08. Solo se marca pagada si el monto capturado es igual al total.
 - BR-ORD-09. Si llega un pago para una orden expirada, se intenta reservar; si no hay stock, la orden pasa a AwaitingManualFulfillment (ADR-0012).
 - BR-ORD-10. Un invitado consulta su pedido con email de contacto y el código público de la orden. Si perdió el código, pide con su email un enlace de acceso: llega a ese buzón solo si el email tiene órdenes de invitado, sirve una vez y muestra sus órdenes (ADR-0020, ADR-0148).
@@ -221,6 +221,8 @@ Fuera del MVP (ADR-0018). La orden incluye un campo de descuento desde el inicio
 - BR-WRK-05. La orden de trabajo no cobra: su costo estimado es informativo, y entregarla no exige pago, por garantías o revisiones sin costo (ADR-0165).
 - BR-WRK-06. A una orden de trabajo abierta se le ligan una o varias ventas de mostrador que la cobran, como un anticipo y la liquidación; una venta cobra una sola orden de trabajo. Solo se ligan ventas de la tienda física que no vencieron, ni se cancelaron, ni se reembolsaron (ADR-0167).
 - BR-WRK-07. Una venta ligada está pagada si la tienda tiene su dinero: pagada, por surtir, enviada o entregada. La orden de trabajo suma lo pagado y lo que espera su pago; lo vencido, cancelado o reembolsado no cuenta (ADR-0167).
+- BR-WRK-09. Una venta ligada que espera su pago no vence mientras su orden de trabajo está abierta. Al desligarla, o al entregar o cancelar la orden de trabajo, vuelve a esperar su pago el tiempo de una reserva nueva (ADR-0174).
+- BR-WRK-10. Lo que una orden de trabajo abierta debe se cobra en un solo paso: el pago en tienda de cada venta que espera su pago, por su total, con un comprobante y un método, todas o ninguna. Exige `work-orders.manage` y `payments.manage` (ADR-0174).
 - BR-WRK-08. Los datos del cliente de una orden de trabajo siguen las fases de BR-PRIV-05, contadas desde que se entregó o se canceló. Anonimizarla borra el nombre, el teléfono, el email, el número de serie y los textos que pueden citar al cliente, y conserva el folio, los estados, el equipo, el costo estimado y las ventas. Anonimizar la cuenta de un cliente anonimiza sus órdenes de trabajo, y no procede si tiene una sin entregar ni cancelar (ADR-0167).
 
 ## Notificaciones

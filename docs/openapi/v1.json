@@ -863,6 +863,12 @@
             ],
             "description": "El total por pagar: subtotal más envío menos descuento."
           },
+          "heldAt": {
+            "description": "Desde cuándo una orden de trabajo abierta aparta esta venta sin pagar: no vence, y su `paymentDueAt` es `null` (ADR-0174). `null` en las demás órdenes.",
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          },
           "id": {
             "format": "uuid",
             "type": "string"
@@ -1054,6 +1060,7 @@
           "warehouseId",
           "anonymizedAt",
           "blockedAt",
+          "heldAt",
           "shippingAddress",
           "lines",
           "promotion",
@@ -1425,6 +1432,12 @@
             ],
             "description": "El total por pagar: subtotal más envío menos descuento."
           },
+          "heldAt": {
+            "description": "Desde cuándo una orden de trabajo abierta aparta esta venta sin pagar: no vence, y su `paymentDueAt` es `null` (ADR-0174). `null` en las demás órdenes.",
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          },
           "id": {
             "format": "uuid",
             "type": "string"
@@ -1593,6 +1606,7 @@
           "warehouseId",
           "anonymizedAt",
           "blockedAt",
+          "heldAt",
           "shippingAddress",
           "orderNumber",
           "version",
@@ -6351,6 +6365,43 @@
         },
         "required": [
           "email"
+        ],
+        "type": "object"
+      },
+      "PayWorkOrderSalesDto": {
+        "properties": {
+          "method": {
+            "description": "Cómo se cobró: `CASH` (efectivo), `CARD_TERMINAL` (terminal bancaria) o `TRANSFER` (transferencia). Sin él, los pagos quedan sin método (ADR-0161).",
+            "enum": [
+              "CASH",
+              "CARD_TERMINAL",
+              "TRANSFER"
+            ],
+            "type": "string"
+          },
+          "note": {
+            "description": "Nota de hasta 500 caracteres, en el pago de cada venta y en la auditoría: no escribas datos personales.",
+            "example": "Entrega del equipo reparado",
+            "maxLength": 500,
+            "type": "string"
+          },
+          "reference": {
+            "description": "Comprobante de la tienda, de 1 a 100 caracteres, el mismo en el pago de cada venta; por ejemplo, el folio.",
+            "example": "OT-000123",
+            "maxLength": 100,
+            "minLength": 1,
+            "pattern": "\\S",
+            "type": "string"
+          },
+          "version": {
+            "description": "Versión leída de la orden de trabajo (bloqueo optimista).",
+            "minimum": 1,
+            "type": "number"
+          }
+        },
+        "required": [
+          "reference",
+          "version"
         ],
         "type": "object"
       },
@@ -26137,6 +26188,129 @@
         ],
         "x-required-permissions": [
           "work-orders.manage"
+        ]
+      }
+    },
+    "/v1/admin/work-orders/{workOrderId}/sales/payment": {
+      "post": {
+        "description": "UC-WRK-07 (ADR-0174). Registra el pago en tienda (§16.4) de cada venta ligada que espera su pago, por su total, con el mismo comprobante, método y nota, todas o ninguna, con la versión leída de la orden de trabajo en `version`. Exige `work-orders.manage` y `payments.manage`. Cada venta sigue el flujo de su pago en segundo plano, como al cobrarla sola (API_SPEC.md §2.5): la respuesta puede mostrarla unos instantes sin pagar. La orden de trabajo no cambia; se entrega después con su estado. Con el pago en tienda deshabilitado, 403 `manual-payments-disabled`; entregada, cancelada o sin ventas por cobrar, 409 `invalid-state-transition`. Se audita como `work-orders.sales-payment`, además del `payments.manual-capture` de cada venta.",
+        "operationId": "AdminWorkOrdersController_paySales_v1",
+        "parameters": [
+          {
+            "description": "ID interno de la orden de trabajo; el staff la busca por su folio.",
+            "in": "path",
+            "name": "workOrderId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PayWorkOrderSalesDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkOrderDto"
+                }
+              }
+            },
+            "description": ""
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "`validation-error`: Solicitud inválida"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "`unauthenticated`: No autenticado"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "`manual-payments-disabled`: Pagos manuales deshabilitados\n\n`forbidden`: Acceso denegado; `password-change-required`: Cambio de contraseña pendiente"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "`not-found`: No encontrado"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "`version-conflict`: Versión desactualizada; `invalid-state-transition`: Acción no permitida en el estado actual"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "`rate-limit-exceeded`: Demasiadas solicitudes"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "`internal-error`: Error interno"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Cobrar las ventas pendientes de la orden de trabajo",
+        "tags": [
+          "Administración: órdenes de trabajo"
+        ],
+        "x-required-permissions": [
+          "work-orders.manage",
+          "payments.manage"
         ]
       }
     },

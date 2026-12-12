@@ -1,8 +1,14 @@
-import { Money, newId } from '../../../shared-kernel/index.js';
+import {
+  Money,
+  newId,
+  type TransactionManager,
+} from '../../../shared-kernel/index.js';
 import type { PublicCode } from '../domain/public-code.js';
 import type { OrderAnonymizations } from './order-anonymizations.use-case.js';
+import type { OrderPaymentRequests } from './order-payment-requests.use-case.js';
 import { OrderingFacade } from './ordering.facade.js';
 import type { OrderingQueries, OrderView } from './ordering.queries.js';
+import type { StoreSaleHolds } from './store-sale-holds.use-case.js';
 
 const mxn = (amount: number) => Money.of(amount, 'MXN');
 const DUE = new Date('2026-10-02T18:20:00.000Z');
@@ -78,7 +84,13 @@ function facade(
     },
   } as unknown as OrderingQueries;
   return {
-    facade: new OrderingFacade(queries, anonymizations),
+    facade: new OrderingFacade(
+      queries,
+      anonymizations,
+      {} as StoreSaleHolds,
+      {} as OrderPaymentRequests,
+      {} as TransactionManager,
+    ),
     asked,
   };
 }
@@ -252,6 +264,9 @@ describe('OrderingFacade, for Privacy (UC-IAM-19, ADR-0145)', () => {
         },
       } as unknown as OrderingQueries,
       {} as OrderAnonymizations,
+      {} as StoreSaleHolds,
+      {} as OrderPaymentRequests,
+      {} as TransactionManager,
     );
     const id = newId();
 
@@ -273,5 +288,63 @@ describe('OrderingFacade, for Privacy (UC-IAM-19, ADR-0145)', () => {
     });
     expect(await ordering.storeSales([])).toEqual([]);
     expect(asked).toHaveLength(1);
+  });
+});
+
+describe('OrderingFacade: the sales of a work order (ADR-0174)', () => {
+  it('holds and releases them, and pays each one in a single transaction', async () => {
+    const calls: unknown[] = [];
+    const holds = {
+      hold: (ids: readonly string[]) => {
+        calls.push(['hold', ids]);
+        return Promise.resolve();
+      },
+      release: (ids: readonly string[]) => {
+        calls.push(['release', ids]);
+        return Promise.resolve();
+      },
+    } as unknown as StoreSaleHolds;
+    const payments = {
+      captureManually: (input: unknown) => {
+        calls.push(['capture', input]);
+        return Promise.resolve();
+      },
+    } as unknown as OrderPaymentRequests;
+    const transactions = {
+      run: <T>(work: () => Promise<T>) => {
+        calls.push('transaction');
+        return work();
+      },
+    } as unknown as TransactionManager;
+    const ordering = new OrderingFacade(
+      {} as OrderingQueries,
+      {} as OrderAnonymizations,
+      holds,
+      payments,
+      transactions,
+    );
+    const [first, second, staffId] = [newId(), newId(), newId()];
+
+    await ordering.holdStoreSales([first]);
+    await ordering.releaseStoreSales([second]);
+    await ordering.payStoreSales({
+      orderIds: [first, second],
+      staffId,
+      reference: 'OT-000001',
+      method: 'CASH',
+      note: null,
+    });
+
+    const capture = (orderId: string) => [
+      'capture',
+      { orderId, staffId, reference: 'OT-000001', method: 'CASH', note: null },
+    ];
+    expect(calls).toEqual([
+      ['hold', [first]],
+      ['release', [second]],
+      'transaction',
+      capture(first),
+      capture(second),
+    ]);
   });
 });

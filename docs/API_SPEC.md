@@ -563,6 +563,8 @@ Implementado en T-140 parte c (ADR-0129): variantes de la más antigua a la más
 
 `blockedAt` dice cuándo se bloquearon los datos personales de la orden (ADR-0151). Desde entonces, `contactEmail` es `null` y `shippingAddress` sigue §8.2, como en una anonimizada, también en el listado.
 
+`heldAt` (desde T-184, ADR-0174) dice desde cuándo una orden de trabajo abierta aparta esta venta de mostrador sin pagar: no vence mientras tanto, y su `paymentDueAt` es `null`. Es `null` en las demás órdenes, también en el listado. Al soltarla, vuelve a esperar su pago el tiempo de una reserva nueva (§25.8).
+
 `promotion` (ADR-0168), solo en el detalle, como en §8.8, para el ticket.
 
 `fulfilledFrom` (ADR-0163), solo en el detalle, es el almacén del que salieron los productos, para el ticket: `{ "id", "code", "name" }` del almacén de una orden `STORE`, o del de su envío en una `ONLINE`; `null` mientras una `ONLINE` no tiene envío. Se muestra aunque el almacén esté inactivo. El listado no lo trae.
@@ -1736,7 +1738,7 @@ Orden: `placedAt` (defecto `-placedAt`), `orderNumber`, `grandTotal`. Response: 
 
 UC-ORD-09 y UC-ORD-10 no tienen API: los ejecutan eventos y jobs.
 
-Implementado en T-230 (ADR-0136): cada minuto vencen, por lotes de 100, las órdenes PENDING_PAYMENT con `paymentDueAt` vencido, junto con su reserva. La orden muestra EXPIRED con `expiredAt` y `paymentDueAt` en `null`; su historial suma el cambio sin actor. El pago iniciado sigue PENDING: el comprador ya no puede iniciarlo (409), pero el staff todavía puede registrar su pago en tienda (pago tardío, ADR-0012). Una orden vencida no se cancela (409).
+Implementado en T-230 (ADR-0136): cada minuto vencen, por lotes de 100, las órdenes PENDING_PAYMENT con `paymentDueAt` vencido, junto con su reserva; desde T-184, salvo las ventas que aparta una orden de trabajo abierta (`heldAt`, ADR-0174). La orden muestra EXPIRED con `expiredAt` y `paymentDueAt` en `null`; su historial suma el cambio sin actor. El pago iniciado sigue PENDING: el comprador ya no puede iniciarlo (409), pero el staff todavía puede registrar su pago en tienda (pago tardío, ADR-0012). Una orden vencida no se cancela (409).
 
 Implementado en T-180 parte b (ADR-0133):
 
@@ -2149,6 +2151,7 @@ Swagger/OpenAPI generado desde NestJS (ADR-0002) a partir de los DTOs de Present
 | POST | `/v1/admin/work-orders/{workOrderId}/status` | `work-orders.manage` | UC-WRK-04 |
 | POST | `/v1/admin/work-orders/{workOrderId}/sales` | `work-orders.manage` | UC-WRK-05 |
 | DELETE | `/v1/admin/work-orders/{workOrderId}/sales/{orderId}` | `work-orders.manage` | UC-WRK-05 |
+| POST | `/v1/admin/work-orders/{workOrderId}/sales/payment` | `work-orders.manage` y `payments.manage` | UC-WRK-07 (ADR-0174) |
 | GET | `/v1/admin/work-orders/{workOrderId}/service-note` | `work-orders.read` | UC-WRK-06 |
 | POST | `/v1/admin/work-orders/{workOrderId}/blocked-data` | `work-orders.read-blocked` | UC-WRK-02 (ADR-0167) |
 | POST | `/v1/admin/work-orders/{workOrderId}/anonymize` | `customers.manage` | UC-IAM-19 (ADR-0167) |
@@ -2215,6 +2218,7 @@ Desde T-189 parte b. Una orden de trabajo es la nota de servicio del equipo que 
 - `statusHistory`: del más antiguo al más reciente.
 - `sales` (desde T-189 parte c): las ventas de mostrador que la cobran, en el orden en que se ligaron, con su estado al momento de la consulta. `paid` es `true` si la tienda ya tiene su dinero: la venta está pagada, por surtir, enviada o entregada; una pendiente de pago, vencida, cancelada o reembolsada no lo está. `orderNumber` es el número interno, solo para el staff (ADR-0049).
 - `paidTotal`: la suma de las ventas pagadas; `unpaidTotal`, la de las que esperan su pago. Las vencidas, canceladas o reembolsadas no cuentan en ninguno. Entregar no exige pago (ADR-0165).
+- Desde T-184 (ADR-0174), una venta ligada que espera su pago no vence mientras la orden de trabajo está abierta: se puede colocar al recibir el equipo y cobrar al entregarlo. Al desligarla, o al entregar o cancelar la orden de trabajo, vuelve a esperar su pago el tiempo de una reserva nueva (`RESERVATION_TTL`) y después vence.
 
 ### 25.2 `POST /v1/admin/work-orders` — Recibir un equipo (UC-WRK-01)
 
@@ -2283,6 +2287,7 @@ Desde T-189 parte b. Una orden de trabajo es la nota de servicio del equipo que 
 - Request `{ "orderId": "0199a3d0-…", "version": 2 }`: una orden colocada en la tienda física (`channel` `STORE`, ADR-0161), con cualquier forma de entrega, y la versión leída de la orden de trabajo.
 - Una venta cobra una sola orden de trabajo; una orden de trabajo, una o varias ventas, como un anticipo y la liquidación.
 - Solo mientras la orden de trabajo está abierta: entregada o cancelada, ya no liga ventas (BR-WRK-04). Lo normal es colocar la venta, ligarla y después entregar; el pago puede llegar después, y la orden de trabajo lo ve.
+- Desde T-184, la venta ligada que espera su pago queda apartada: no vence mientras la orden de trabajo esté abierta (ADR-0174). La orden muestra `heldAt` (§8.9).
 - **Response 200:** `WorkOrder`, con la venta en `sales` y una versión más.
 - **Errores:** 400 `validation-error`; 404 si la orden de trabajo no existe, o si la venta no existe o no es de la tienda física; 409 `version-conflict` con `currentVersion`; 409 `sale-not-linkable` con `saleStatus` si la venta venció, se canceló o se reembolsó; 409 `duplicate-value` (`orderId`) si ya está ligada, a esta orden de trabajo o a otra; 409 `invalid-state-transition` si la orden de trabajo se entregó o se canceló.
 - Se audita como `work-orders.sale-link`, con el ID de la venta.
@@ -2292,6 +2297,7 @@ Desde T-189 parte b. Una orden de trabajo es la nota de servicio del equipo que 
 - Para corregir una venta ligada por error, con la versión leída en `?version=`, obligatoria.
 - **Response 200:** `WorkOrder`, sin la venta y con una versión más. La venta queda libre para ligarse a otra orden de trabajo.
 - **Errores:** 400 `validation-error` sin `version`; 404 si la orden de trabajo no existe o no tiene esa venta; 409 `version-conflict` con `currentVersion`; 409 `invalid-state-transition` si la orden de trabajo se entregó o se canceló.
+- La venta, si esperaba su pago, vuelve a esperarlo el tiempo de una reserva nueva y después vence (ADR-0174).
 - Se audita como `work-orders.sale-unlink`.
 
 ### 25.9 `GET /v1/admin/work-orders/{workOrderId}/service-note` — Datos para imprimir la nota de servicio (UC-WRK-06)
@@ -2332,6 +2338,18 @@ Desde T-189 parte c2, los datos del cliente de una orden de trabajo siguen el ci
 - **Response 200:** `{ "customerName", "customerPhone", "customerEmail", "serialNumber", "accessories", "equipmentCondition", "reportedFault", "diagnosis", "workPerformed" }`, como se guardaron.
 - Solo en una orden de trabajo bloqueada. En una que no lo está, cuyos datos ya se ven, o en una anonimizada, que ya no los tiene: 409 `invalid-state-transition`. 404 si no existe.
 - Se audita como `work-orders.read-blocked-data`, con el motivo y sin los datos; si la auditoría falla, no se devuelve nada.
+
+### 25.13 `POST /v1/admin/work-orders/{workOrderId}/sales/payment` — Cobrar las ventas pendientes (UC-WRK-07, ADR-0174)
+
+Desde T-184. Para cobrar al entregar el equipo sin ir venta por venta a Pedidos.
+
+- Exige `work-orders.manage` y `payments.manage`: el Vendedor no tiene el segundo hasta que se lo den en su rol (ADR-0171).
+- Request `{ "reference": "OT-000123", "method": "CASH", "note": "Entrega del equipo", "version": 4 }`: los campos del pago en tienda (§16.4) y la versión leída de la orden de trabajo. `reference` de 1 a 100 caracteres, por ejemplo el folio; `method` y `note` opcionales, como en §16.4.
+- Registra el pago en tienda de cada venta ligada que espera su pago (`PENDING_PAYMENT`), por su total, con el mismo comprobante, método y nota: todas o ninguna. Las pagadas, vencidas, canceladas o reembolsadas no se tocan.
+- Cada venta sigue el flujo de su pago en segundo plano, como al cobrarla sola (sección 2.5): la respuesta puede mostrarla unos instantes sin pagar. Después se entrega cada venta (`hand-over`, §15.7) y la orden de trabajo (§25.6); la orden de trabajo no cambia aquí.
+- **Response 200:** `WorkOrder`, con la misma versión.
+- **Errores:** 400 `validation-error`; 404 si la orden de trabajo no existe; 409 `version-conflict` con `currentVersion`; 409 `invalid-state-transition` si la orden de trabajo se entregó o se canceló, si no tiene ventas por cobrar o si una venta se pagó o cambió mientras tanto (no se cobra ninguna); 403 `manual-payments-disabled` con el pago en tienda deshabilitado (§16.6).
+- Se audita como `work-orders.sales-payment`, con las ventas cobradas y la nota como motivo, además del `payments.manual-capture` de cada venta.
 
 ### 25.12 `POST /v1/admin/work-orders/{workOrderId}/anonymize` — Anonimizar una orden de trabajo (ADR-0167)
 

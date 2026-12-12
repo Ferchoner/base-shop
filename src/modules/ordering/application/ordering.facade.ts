@@ -1,12 +1,19 @@
 import { Injectable } from '@nestjs/common';
-import { type Money, toId } from '../../../shared-kernel/index.js';
+import {
+  type Money,
+  toId,
+  TransactionManager,
+} from '../../../shared-kernel/index.js';
 import type { OrderStatus } from '../domain/order.js';
 import { formatPublicCode } from '../domain/public-code.js';
 import {
   type AnonymizedBuyer,
   OrderAnonymizations,
 } from './order-anonymizations.use-case.js';
+import { OrderPaymentRequests } from './order-payment-requests.use-case.js';
 import { OrderingQueries } from './ordering.queries.js';
+import type { PaymentMethod } from './payment-ports.js';
+import { StoreSaleHolds } from './store-sale-holds.use-case.js';
 
 /** A line of an order, as its emails show it. */
 export interface OrderNoticeLine {
@@ -105,6 +112,9 @@ export class OrderingFacade {
   constructor(
     private readonly queries: OrderingQueries,
     private readonly anonymizations: OrderAnonymizations,
+    private readonly holds: StoreSaleHolds,
+    private readonly paymentRequests: OrderPaymentRequests,
+    private readonly transactions: TransactionManager,
   ) {}
 
   /**
@@ -154,6 +164,50 @@ export class OrderingFacade {
           ? 'PENDING'
           : 'NONE',
     }));
+  }
+
+  /**
+   * Holds these unpaid sales of the store, so they do not expire while a work order that is open has them (ADR-0174),
+   * in the transaction of the caller. A sale that is paid, expired or cancelled, or an unknown ID, is left alone.
+   */
+  holdStoreSales(orderIds: readonly string[]): Promise<void> {
+    return this.holds.hold(orderIds.map((id) => toId<'Order'>(id)));
+  }
+
+  /**
+   * Releases these held sales (ADR-0174), in the transaction of the caller: they wait for their payment again for the
+   * time of a new reservation, and then expire. One that is not held, or an unknown ID, is left alone.
+   */
+  releaseStoreSales(orderIds: readonly string[]): Promise<void> {
+    return this.holds.release(orderIds.map((id) => toId<'Order'>(id)));
+  }
+
+  /**
+   * Registers the payment in the store of each of these sales for its total (UC-PAY-02, ADR-0174), with the same
+   * receipt, method and note, all or none, in the transaction of the caller. Each order follows the normal flow
+   * of its payment in the background.
+   *
+   * @throws ManualPaymentsDisabledError, before anything else; NotFoundError for an unknown order;
+   *   InvalidStateTransitionError for an order that is neither PENDING_PAYMENT nor EXPIRED, or was paid already.
+   */
+  payStoreSales(input: {
+    orderIds: readonly string[];
+    staffId: string;
+    reference: string;
+    method: PaymentMethod | null;
+    note: string | null;
+  }): Promise<void> {
+    return this.transactions.run(async () => {
+      for (const orderId of input.orderIds) {
+        await this.paymentRequests.captureManually({
+          orderId: toId<'Order'>(orderId),
+          staffId: toId<'User'>(input.staffId),
+          reference: input.reference,
+          method: input.method,
+          note: input.note,
+        });
+      }
+    });
   }
 
   /** The order for its emails; `null` when it does not exist. */

@@ -185,6 +185,7 @@ export function toAdminOrderSummaryDto(
     version: view.version,
     anonymizedAt: view.anonymizedAt,
     blockedAt: view.blockedAt,
+    heldAt: view.heldAt,
     shippingAddress:
       view.shippingAddress === null ? null : { ...view.shippingAddress },
   };

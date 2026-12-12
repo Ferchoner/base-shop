@@ -42,10 +42,42 @@ export interface StoreSale {
   readonly payment: SalePayment;
 }
 
+/** How the store collected a payment (ADR-0161): cash, a card terminal or a bank transfer. */
+export const SALE_PAYMENT_METHODS = [
+  'CASH',
+  'CARD_TERMINAL',
+  'TRANSFER',
+] as const;
+
+export type SalePaymentMethod = (typeof SALE_PAYMENT_METHODS)[number];
+
 /** The sales of the physical store, through the facade of Ordering (ADR-0005). */
 export abstract class StoreSales {
   /** The sales of the store among these orders, oldest first; online orders and unknown IDs are left out. */
   abstract of(orderIds: readonly string[]): Promise<readonly StoreSale[]>;
+
+  /**
+   * Holds the unpaid ones, so they do not expire while the work order is open (ADR-0174), in the transaction of the
+   * caller.
+   */
+  abstract hold(orderIds: readonly string[]): Promise<void>;
+
+  /** Releases them: they wait for their payment again for a while, and then expire (ADR-0174). */
+  abstract release(orderIds: readonly string[]): Promise<void>;
+
+  /**
+   * Registers the payment in the store of each one for its total, all or none, in the transaction of the caller
+   * (UC-PAY-02, ADR-0174).
+   *
+   * @throws ManualPaymentsDisabledError; InvalidStateTransitionError for a sale that can no longer be paid.
+   */
+  abstract pay(input: {
+    orderIds: readonly string[];
+    staffId: UserId;
+    reference: string;
+    method: SalePaymentMethod | null;
+    note: string | null;
+  }): Promise<void>;
 }
 
 /**

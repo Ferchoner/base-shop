@@ -323,6 +323,11 @@ export interface OrderSnapshot {
   readonly reservationId: ReservationId | null;
   /** When the first reservation ends: the order expires then if it is not paid (BR-ORD-07). */
   readonly paymentDueAt: Date;
+  /**
+   * Since when an unpaid sale of the store waits for its payment with no deadline, because a work order that is open
+   * holds it (ADR-0174); `null` when it is not held.
+   */
+  readonly heldAt: Date | null;
   readonly channel: OrderChannel;
   /** The cart of an online order; a store order has none (ADR-0161). */
   readonly sourceCartId: CartId | null;
@@ -513,6 +518,7 @@ export class Order {
         delivery.fulfillment === 'SHIPPING' ? delivery.shippingAddress : null,
       reservationId: input.reservation.id,
       paymentDueAt: input.reservation.expiresAt,
+      heldAt: null,
       ...origin,
       placedAt: input.now,
       paidAt: null,
@@ -721,12 +727,49 @@ export class Order {
   expireIfDue(now: Date): boolean {
     if (
       this.state.status !== 'PENDING_PAYMENT' ||
+      this.state.heldAt !== null ||
       this.state.paymentDueAt > now
     ) {
       return false;
     }
     this.move('EXPIRED', null, null, now);
     this.state = { ...this.state, expiredAt: now, concludedAt: now };
+    return true;
+  }
+
+  /**
+   * A work order that is open holds this unpaid sale of the store (ADR-0174): it waits for its payment with no
+   * deadline, and does not expire while it is held. Holding it again changes nothing.
+   *
+   * @returns false, changing nothing, unless it is a PENDING_PAYMENT sale of the store that was not held.
+   */
+  hold(now: Date): boolean {
+    if (
+      this.state.fulfillment !== 'IN_STORE' ||
+      this.state.status !== 'PENDING_PAYMENT' ||
+      this.state.heldAt !== null
+    ) {
+      return false;
+    }
+    this.state = { ...this.state, heldAt: now };
+    this.changed = true;
+    return true;
+  }
+
+  /**
+   * Nothing holds it any longer (ADR-0174): it waits for its payment until `dueAt` again, or until its first deadline
+   * when that is later, and then expires.
+   *
+   * @returns false, changing nothing, unless it is a held PENDING_PAYMENT sale.
+   */
+  release(dueAt: Date): boolean {
+    if (this.state.status !== 'PENDING_PAYMENT' || this.state.heldAt === null) {
+      return false;
+    }
+    const paymentDueAt =
+      dueAt > this.state.paymentDueAt ? dueAt : this.state.paymentDueAt;
+    this.state = { ...this.state, heldAt: null, paymentDueAt };
+    this.changed = true;
     return true;
   }
 

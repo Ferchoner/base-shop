@@ -366,6 +366,10 @@ export const ROUTE_MATRIX: Record<string, RouteSecurity> = {
   'DELETE /v1/admin/work-orders/:workOrderId/sales/:orderId': {
     access: ['work-orders.manage'],
   },
+  // Collecting what a work order still owes takes both permissions (ADR-0174).
+  'POST /v1/admin/work-orders/:workOrderId/sales/payment': {
+    access: ['work-orders.manage', 'payments.manage'],
+  },
   'GET /v1/admin/work-orders/:workOrderId/service-note': {
     access: ['work-orders.read'],
   },

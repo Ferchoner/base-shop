@@ -175,6 +175,7 @@ describe('Order (UC-ORD-02, BR-ORD-01 to 03, ADR-0049)', () => {
       shippingAddress: ADDRESS,
       reservationId: reservation.id,
       paymentDueAt: DUE,
+      heldAt: null,
       channel: 'ONLINE',
       sourceCartId,
       placedBy: null,
@@ -1107,5 +1108,64 @@ describe('Order handed over in the store (UC-ORD-14, ADR-0161)', () => {
       contactEmail: null,
       shippingAddress: null,
     });
+  });
+});
+
+describe('Sale held by a work order (ADR-0174)', () => {
+  const LATER = new Date('2026-10-01T13:00:00.000Z');
+  const held = () =>
+    Order.placeInStore({
+      id: newId<'Order'>(),
+      publicCode: 'K7M4Q9XA' as PublicCode,
+      buyer: { customerId: null, contactEmail: null },
+      lines: [line(35_000, 1)],
+      delivery: { fulfillment: 'IN_STORE' },
+      reservation: { id: newId<'Reservation'>(), expiresAt: DUE },
+      placedBy: newId<'User'>(),
+      warehouseId: newId<'Warehouse'>(),
+      now: NOW,
+    });
+
+  it('does not expire while it is held, and holding it again changes nothing', () => {
+    const order = held();
+
+    expect(order.hold(NOW)).toBe(true);
+    expect(order.hold(LATER)).toBe(false);
+
+    expect(order.snapshot.heldAt).toEqual(NOW);
+    expect(order.expireIfDue(LATER)).toBe(false);
+    expect(order.status).toBe('PENDING_PAYMENT');
+  });
+
+  it('released, waits again until the new deadline, or its first one when that is later', () => {
+    const order = held();
+    const early = held();
+    const newDue = new Date(LATER.getTime() + 20 * 60_000);
+    order.hold(NOW);
+    early.hold(NOW);
+
+    expect(order.release(newDue)).toBe(true);
+    expect(early.release(new Date(DUE.getTime() - 1))).toBe(true);
+    expect(order.release(newDue)).toBe(false);
+
+    expect(order.snapshot).toMatchObject({
+      heldAt: null,
+      paymentDueAt: newDue,
+    });
+    expect(early.snapshot.paymentDueAt).toEqual(DUE);
+    expect(order.expireIfDue(LATER)).toBe(false);
+    expect(order.expireIfDue(newDue)).toBe(true);
+  });
+
+  it('holds only an unpaid sale of the store', () => {
+    const online = place();
+    const paidSale = held();
+    paidSale.markPaid(NOW, NOW);
+
+    expect(online.hold(NOW)).toBe(false);
+    expect(paidSale.hold(NOW)).toBe(false);
+    expect([online.hasChanges, online.snapshot.heldAt]).toEqual([false, null]);
+    expect(paidSale.snapshot.heldAt).toBeNull();
+    expect(held().release(LATER)).toBe(false);
   });
 });

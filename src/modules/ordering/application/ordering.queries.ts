@@ -111,6 +111,11 @@ export interface AdminOrderSummaryView extends OrderSummaryView {
   readonly anonymizedAt: Date | null;
   /** When the data of its buyer was blocked (ADR-0070); its email and address show as anonymized then. */
   readonly blockedAt: Date | null;
+  /**
+   * Since when a work order that is open holds this unpaid sale of the store, which then has no `paymentDueAt`
+   * (ADR-0174); `null` otherwise.
+   */
+  readonly heldAt: Date | null;
   /** Whole until the order is blocked or anonymized (ADR-0067, ADR-0070); `null` for one handed over in the store. */
   readonly shippingAddress: OrderAddress | null;
 }

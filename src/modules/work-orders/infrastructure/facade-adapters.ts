@@ -3,6 +3,7 @@ import { IdentityAccessFacade } from '../../identity-access/index.js';
 import { InventoryFacade } from '../../inventory/index.js';
 import { OrderingFacade } from '../../ordering/index.js';
 import {
+  type SalePaymentMethod,
   type StoreSale,
   StoreSales,
   WorkOrderAccounts,
@@ -44,5 +45,23 @@ export class OrderingFacadeStoreSales extends StoreSales {
 
   of(orderIds: readonly string[]): Promise<readonly StoreSale[]> {
     return this.ordering.storeSales(orderIds);
+  }
+
+  hold(orderIds: readonly string[]): Promise<void> {
+    return this.ordering.holdStoreSales(orderIds);
+  }
+
+  release(orderIds: readonly string[]): Promise<void> {
+    return this.ordering.releaseStoreSales(orderIds);
+  }
+
+  pay(input: {
+    orderIds: readonly string[];
+    staffId: UserId;
+    reference: string;
+    method: SalePaymentMethod | null;
+    note: string | null;
+  }): Promise<void> {
+    return this.ordering.payStoreSales(input);
   }
 }

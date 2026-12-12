@@ -45,6 +45,10 @@ import { OrderReader } from './application/order-reader.js';
 import { OrderReorders } from './application/order-reorders.use-case.js';
 import { OrderRestocks } from './application/order-restocks.use-case.js';
 import { OrderingFacade } from './application/ordering.facade.js';
+import {
+  SALE_RELEASE_WINDOW_SECONDS,
+  StoreSaleHolds,
+} from './application/store-sale-holds.use-case.js';
 import { OrderingQueries } from './application/ordering.queries.js';
 import { OrderPayments } from './application/payment-ports.js';
 import { ReorderCarts } from './application/reorder-ports.js';
@@ -163,6 +167,13 @@ import { OrdersController } from './presentation/orders.controller.js';
         }),
       }),
     },
+    {
+      provide: SALE_RELEASE_WINDOW_SECONDS,
+      inject: [ConfigService],
+      useFactory: (config: ConfigService<EnvironmentVariables, true>) =>
+        parseDuration(config.get('RESERVATION_TTL', { infer: true })),
+    },
+    StoreSaleHolds,
     {
       provide: ORDER_ACCESS_LINK_TTL_SECONDS,
       inject: [ConfigService],
